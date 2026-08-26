@@ -1,0 +1,34 @@
+{
+  "name": "hacknplan-project-importer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Safe, dry-run-first importer for HacknPlan project export ZIP files",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx src/ui/server.ts",
+    "ui": "tsx src/ui/server.ts",
+    "importer": "tsx src/cli/index.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "npm run typecheck && npm run test && npm run build"
+  },
+  "dependencies": {
+    "commander": "^14.0.0",
+    "csv-parse": "^6.1.0",
+    "dotenv": "^17.2.2",
+    "yauzl": "^3.2.0",
+    "zod": "^4.1.5"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "@types/yauzl": "^2.10.3",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  }
+}

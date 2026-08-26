@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="A local workspace for reviewing and shaping HacknPlan project imports."
+    />
+    <title>HacknPlan Import Studio</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Import progress">
+        <a class="brand" href="/" aria-label="HacknPlan Import Studio home">
+          <span class="brand-mark" aria-hidden="true"><span>H</span><span>P</span></span>
+          <span class="brand-copy">
+            <strong>Import Studio</strong>
+            <small>for HacknPlan</small>
+          </span>
+        </a>
+
+        <ol class="step-list" id="stepList">
+          <li class="step is-current" data-step="upload" aria-current="step">
+            <span class="step-number">1</span>
+            <span><strong>Load export</strong><small>Choose a project ZIP</small></span>
+          </li>
+          <li class="step" data-step="curate">
+            <span class="step-number">2</span>
+            <span><strong>Shape import</strong><small>Review boards and tickets</small></span>
+          </li>
+          <li class="step" data-step="complete">
+            <span class="step-number">3</span>
+            <span><strong>Review plan</strong><small>Download or execute</small></span>
+          </li>
+        </ol>
+
+        <div class="local-note">
+          <span class="local-note-dot" aria-hidden="true"></span>
+          <div>
+            <strong>Local workspace</strong>
+            <p>Your export stays with this tool. HacknPlan changes require a separate confirmation.</p>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main" id="main-content">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">Project reconstruction workspace</p>
+            <h1 id="pageTitle">Start with a HacknPlan export</h1>
+          </div>
+          <div class="mode-badge"><span aria-hidden="true"></span> Local planning mode</div>
+        </header>
+
+        <section class="upload-view" id="uploadView" aria-labelledby="uploadHeading">
+          <div class="intro-copy">
+            <span class="kicker">Safe by design</span>
+            <h2 id="uploadHeading">Turn a project export into a precise import plan.</h2>
+            <p>
+              Load the ZIP, decide exactly which boards and tickets belong, then download a
+              reviewable plan. The source archive is never changed.
+            </p>
+          </div>
+
+          <div
+            class="drop-zone"
+            id="dropZone"
+            role="button"
+            tabindex="0"
+            aria-describedby="dropHelp uploadStatus"
+          >
+            <input class="visually-hidden" id="archiveInput" type="file" accept=".zip,application/zip" />
+            <span class="file-glyph" aria-hidden="true"><span>ZIP</span></span>
+            <div>
+              <h3>Drop your export ZIP here</h3>
+              <p id="dropHelp">or choose a file from this computer</p>
+            </div>
+            <button class="button button-primary" id="chooseFileButton" type="button">
+              Choose export
+            </button>
+            <p class="upload-status" id="uploadStatus" role="status" aria-live="polite"></p>
+          </div>
+
+          <div class="trust-grid" aria-label="How Import Studio works">
+            <article>
+              <span class="feature-index">01</span>
+              <h3>Inspect</h3>
+              <p>See the source structure before deciding what to retain.</p>
+            </article>
+            <article>
+              <span class="feature-index">02</span>
+              <h3>Curate</h3>
+              <p>Filter ticket IDs, remove boards, and standardize stages in bulk.</p>
+            </article>
+            <article>
+              <span class="feature-index">03</span>
+              <h3>Generate</h3>
+              <p>Download deterministic JSON for review and command-line execution.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="workspace" id="workspaceView" aria-labelledby="workspaceHeading" hidden>
+          <div class="project-hero">
+            <div>
+              <p class="eyebrow">Source project</p>
+              <h2 id="workspaceHeading">Project export</h2>
+              <p class="project-description" id="projectDescription"></p>
+            </div>
+            <button class="button button-quiet" id="replaceArchiveButton" type="button">
+              Replace archive
+            </button>
+          </div>
+
+          <div class="metric-grid" id="metricGrid" aria-label="Export summary"></div>
+
+          <section class="destination-card" aria-labelledby="destinationHeading">
+            <div class="destination-copy">
+              <p class="eyebrow">Destination</p>
+              <h3 id="destinationHeading">Name the new HacknPlan project</h3>
+              <p>The source project is never renamed. This name is used only for the new project.</p>
+            </div>
+            <div class="destination-fields">
+              <div class="field destination-name-field">
+                <label for="projectNameInput">New project name</label>
+                <input
+                  id="projectNameInput"
+                  name="projectName"
+                  type="text"
+                  autocomplete="off"
+                  required
+                  aria-describedby="projectNameHelp"
+                />
+                <small id="projectNameHelp">You will confirm this exact name again before execution.</small>
+              </div>
+              <div class="field destination-cost-field">
+                <label for="costMetricInput">Cost metric <span class="field-optional">optional</span></label>
+                <input
+                  id="costMetricInput"
+                  name="costMetric"
+                  type="text"
+                  autocomplete="off"
+                  list="costMetricOptions"
+                  placeholder="read from the source project"
+                  aria-describedby="costMetricHelp"
+                />
+                <datalist id="costMetricOptions">
+                  <option value="hours"></option>
+                  <option value="points"></option>
+                </datalist>
+                <small id="costMetricHelp">
+                  Creating a project requires this value. Leave it blank to read it from the
+                  source project. Set it when importing a template whose source project is
+                  gone or belongs to another account. The export's numeric CostMetricId is
+                  never translated for you.
+                </small>
+              </div>
+            </div>
+          </section>
+
+          <section class="recipe-card" id="recipeCard" aria-labelledby="recipeHeading" hidden>
+            <div class="recipe-icon" aria-hidden="true">20</div>
+            <div>
+              <p class="eyebrow">Requested setup</p>
+              <h3 id="recipeHeading">Keep tickets 1–20, set them to Planned, skip Nerd Herd</h3>
+              <p>Apply all three choices at once. You can still fine-tune every row afterward.</p>
+            </div>
+            <button class="button button-accent" id="applyRecipeButton" type="button">
+              Apply requested setup
+            </button>
+          </section>
+
+          <div class="workspace-grid">
+            <aside class="scope-panel" aria-labelledby="boardScopeHeading">
+              <div class="panel-heading">
+                <div>
+                  <p class="eyebrow">Project structure</p>
+                  <h3 id="boardScopeHeading">Boards to include</h3>
+                </div>
+                <span class="count-badge" id="boardCountBadge"></span>
+              </div>
+              <p class="panel-help">Turn off a board to remove its tickets, or rename it for the new project.</p>
+              <div class="board-list" id="boardList"></div>
+            </aside>
+
+            <section class="ticket-panel" aria-labelledby="ticketsHeading">
+              <div class="panel-heading ticket-heading">
+                <div>
+                  <p class="eyebrow">Import contents</p>
+                  <h3 id="ticketsHeading">Work items</h3>
+                </div>
+                <span class="selection-count" id="selectionCount" aria-live="polite"></span>
+              </div>
+
+              <div class="bulk-bar" aria-label="Bulk ticket controls">
+                <div class="field id-filter-field">
+                  <label for="ticketIdFilter">Ticket IDs to keep</label>
+                  <div class="input-action">
+                    <input
+                      id="ticketIdFilter"
+                      type="text"
+                      inputmode="numeric"
+                      placeholder="1-20,24"
+                      aria-describedby="ticketIdHelp"
+                    />
+                    <button class="button button-dark" id="applyIdFilterButton" type="button">Apply</button>
+                  </div>
+                  <small id="ticketIdHelp">Use commas and ranges, for example 1-20,24.</small>
+                </div>
+
+                <div class="field stage-field">
+                  <label for="bulkStageSelect">Set included tickets to</label>
+                  <div class="input-action">
+                    <select id="bulkStageSelect"></select>
+                    <button class="button button-dark" id="applyStageButton" type="button">Set stage</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="table-tools">
+                <div class="search-field">
+                  <label class="visually-hidden" for="ticketSearch">Search tickets</label>
+                  <span aria-hidden="true">⌕</span>
+                  <input id="ticketSearch" type="search" placeholder="Search ID, title, board, category…" />
+                </div>
+                <div class="selection-actions">
+                  <button class="text-button" id="includeAllButton" type="button">Include all</button>
+                  <span aria-hidden="true">·</span>
+                  <button class="text-button" id="includeNoneButton" type="button">Include none</button>
+                </div>
+              </div>
+
+              <div class="table-wrap" tabindex="0" aria-label="Editable work items table">
+                <table>
+                  <thead>
+                    <tr>
+                      <th class="include-column" scope="col">Include</th>
+                      <th class="id-column" scope="col">ID</th>
+                      <th scope="col">Title</th>
+                      <th scope="col">Board</th>
+                      <th scope="col">Stage</th>
+                      <th scope="col">Category</th>
+                      <th scope="col">Priority</th>
+                      <th class="actions-column" scope="col"><span class="visually-hidden">Actions</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="ticketTableBody"></tbody>
+                </table>
+                <div class="empty-table" id="emptyTable" hidden>
+                  <strong>No tickets match this search.</strong>
+                  <span>Try a different ID, title, board, or category.</span>
+                </div>
+              </div>
+
+              <div class="table-footer">
+                <p id="visibleCount"></p>
+                <p>Changes here affect only the generated plan.</p>
+              </div>
+            </section>
+          </div>
+
+          <div class="generate-bar">
+            <div>
+              <strong id="generateSummary">Ready to generate</strong>
+              <span id="generateDetail">Review the selection above.</span>
+            </div>
+            <button class="button button-primary button-large" id="generatePlanButton" type="button">
+              Generate import plan
+            </button>
+          </div>
+        </section>
+
+        <section class="completion-view" id="completionView" aria-labelledby="completionHeading" hidden>
+          <div class="completion-mark" aria-hidden="true">✓</div>
+          <p class="eyebrow">Plan generated</p>
+          <h2 id="completionHeading">Your curated import plan is ready.</h2>
+          <p id="completionCopy"></p>
+          <div class="completion-stats" id="completionStats"></div>
+          <div class="completion-actions">
+            <a class="button button-primary button-large" id="downloadPlanLink" href="#" download>
+              Download import-plan.json
+            </a>
+            <a class="button button-quiet button-large" id="downloadManifestLink" href="#" download>
+              Download edit-manifest.json
+            </a>
+            <button class="button button-quiet button-large" id="returnToPlanButton" type="button">
+              Continue editing
+            </button>
+          </div>
+          <p class="completion-note">
+            Keep both JSON files together with this same source ZIP. Downloading does not execute
+            the import or contact HacknPlan.
+          </p>
+
+          <section class="execution-card" id="executionCard" aria-labelledby="executionHeading">
+            <div class="execution-card-heading">
+              <div>
+                <p class="eyebrow">Real HacknPlan action</p>
+                <h3 id="executionHeading">Create this project in HacknPlan</h3>
+              </div>
+              <span class="danger-badge" id="executionDangerBadge">Creates data</span>
+            </div>
+            <p id="executionDescription">
+              Execution creates a new project, boards, and selected work items. If an interrupted
+              run is retried, the importer resumes from its saved state instead of starting over.
+            </p>
+            <div class="execution-target" id="executionTarget"></div>
+            <div class="execution-boards" id="executionBoards" aria-label="Boards selected for execution"></div>
+            <div class="execution-availability" id="executionAvailability" role="status"></div>
+            <button class="button button-danger button-large" id="executePlanButton" type="button">
+              Create project in HacknPlan
+            </button>
+
+            <section class="execution-progress" id="executionProgress" aria-labelledby="executionProgressHeading" hidden>
+              <div class="execution-progress-heading">
+                <div>
+                  <p class="eyebrow">Execution status</p>
+                  <h4 id="executionProgressHeading">Preparing import</h4>
+                </div>
+                <span class="status-pill" id="executionStatusPill">Starting</span>
+              </div>
+              <p id="executionStatusMessage" aria-live="polite"></p>
+              <progress id="executionProgressBar" max="100" value="0"></progress>
+              <ol class="execution-events" id="executionEvents" aria-label="Recent import activity"></ol>
+              <div class="execution-result" id="executionResult" hidden></div>
+            </section>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <dialog class="edit-dialog" id="editDialog" aria-labelledby="editDialogHeading">
+      <form method="dialog" id="editForm">
+        <div class="dialog-header">
+          <div>
+            <p class="eyebrow" id="editTicketId">Work item</p>
+            <h2 id="editDialogHeading">Edit ticket details</h2>
+          </div>
+          <button class="icon-button" type="button" id="closeDialogButton" aria-label="Close ticket editor">×</button>
+        </div>
+        <div class="dialog-body">
+          <div class="field">
+            <label for="editTitle">Title</label>
+            <input id="editTitle" name="title" type="text" required />
+          </div>
+          <div class="field">
+            <label for="editDescription">Full description</label>
+            <textarea id="editDescription" name="description" rows="12"></textarea>
+            <small>Attachment placeholders and line breaks are preserved in the plan.</small>
+          </div>
+          <div class="cost-grid">
+            <div class="field">
+              <label for="editEstimatedCost">Estimated cost</label>
+              <input id="editEstimatedCost" name="estimatedCost" type="number" min="0" step="any" />
+            </div>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-quiet" type="button" id="cancelEditButton">Cancel</button>
+          <button class="button button-primary" type="submit" value="save">Save ticket</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="edit-dialog execute-dialog" id="executeDialog" aria-labelledby="executeDialogHeading">
+      <form id="executeForm">
+        <div class="dialog-header">
+          <div>
+            <p class="eyebrow">Real HacknPlan action</p>
+            <h2 id="executeDialogHeading">Confirm project creation</h2>
+          </div>
+          <button class="icon-button" type="button" id="closeExecuteDialogButton" aria-label="Close execution confirmation">×</button>
+        </div>
+        <div class="dialog-body">
+          <div class="danger-callout">
+            <strong id="executeDangerTitle">This creates real data and has no automatic cleanup.</strong>
+            <p id="executeDangerDescription">
+              The importer never deletes destination data or rolls back a partially completed run.
+              A retry uses the same saved state and may resume an existing destination project.
+            </p>
+          </div>
+          <dl class="confirmation-summary">
+            <div><dt id="confirmProjectTerm">New project</dt><dd id="confirmProjectSummary"></dd></div>
+            <div><dt>Boards</dt><dd id="confirmBoardSummary"></dd></div>
+            <div><dt>Work items</dt><dd id="confirmWorkItemSummary"></dd></div>
+          </dl>
+          <div class="field">
+            <label for="confirmProjectName">Type the project name exactly to continue</label>
+            <input
+              id="confirmProjectName"
+              name="confirmationProjectName"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+          </div>
+          <label class="acknowledgement">
+            <input id="confirmAcknowledgement" type="checkbox" required />
+            <span id="confirmAcknowledgementText">I understand this creates real HacknPlan data and does not automatically remove it.</span>
+          </label>
+          <p class="dialog-error" id="executeDialogError" role="alert" hidden></p>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-quiet" type="button" id="cancelExecuteButton">Cancel</button>
+          <button class="button button-danger" type="submit" id="confirmExecuteButton" disabled>
+            Create project and import
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
