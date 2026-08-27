@@ -98,7 +98,13 @@ interface TestArchiveResponse {
     readonly description: string;
     readonly info: string;
   };
+  readonly costMetric: {
+    readonly id: number | null;
+    readonly name: string | null;
+  };
+  readonly milestones: Array<Record<string, unknown>>;
   readonly boards: Array<Record<string, unknown>>;
+  readonly users: Array<Record<string, unknown>>;
   readonly workItems: Array<Record<string, unknown>>;
 }
 
@@ -113,6 +119,9 @@ interface TestPlanResponse {
     readonly planRevision: string;
     readonly actionToken: string;
     readonly apiKeyConfigured: boolean;
+    readonly inviteUsers: boolean;
+    readonly selectedPeople: number;
+    readonly includeAssignments: boolean;
     readonly costMetric: string | null;
     readonly executeUrl: string;
   };
@@ -133,11 +142,12 @@ async function generateFixturePlan(
   archived: TestArchiveResponse,
   projectName = "Moderator Madness copy",
   costMetric?: string,
+  inviteUsers = false,
 ): Promise<TestPlanResponse> {
   const response = await fetch(`${baseUrl}/api/plan`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(fixturePlanBody(archived, projectName, costMetric)),
+    body: JSON.stringify(fixturePlanBody(archived, projectName, costMetric, inviteUsers)),
   });
   expect(response.status).toBe(200);
   return (await response.json()) as TestPlanResponse;
@@ -147,6 +157,7 @@ function fixturePlanBody(
   archived: TestArchiveResponse,
   projectName: string,
   costMetric?: string,
+  inviteUsers = false,
 ): object {
   return {
     sessionId: archived.sessionId,
@@ -155,11 +166,21 @@ function fixturePlanBody(
       description: archived.project.description,
       info: archived.project.info,
     },
+    milestones: archived.milestones.map((milestone) => ({
+      ...milestone,
+      name: `${String(milestone["name"])} renamed`,
+    })),
     boards: archived.boards.map((board) => ({
       ...board,
       name: `${String(board["name"])} renamed`,
     })),
+    users: archived.users.map((user) => ({
+      id: user["id"],
+      included: true,
+    })),
     workItems: archived.workItems,
+    inviteUsers,
+    includeAssignments: false,
     ...(costMetric === undefined ? {} : { costMetric }),
   };
 }
@@ -268,7 +289,10 @@ describe("local UI backend", () => {
       sessionId: string;
       project: { id: number; name: string };
       counts: { workItems: number };
+      costMetric: { id: number | null; name: string | null };
+      milestones: Array<Record<string, unknown>>;
       boards: unknown[];
+      users: Array<Record<string, unknown>>;
       workItems: Array<Record<string, unknown>>;
     };
     expect(archived.project).toEqual({
@@ -278,6 +302,13 @@ describe("local UI backend", () => {
       info: "",
     });
     expect(archived.counts.workItems).toBe(1);
+    expect(archived.costMetric).toEqual({ id: 1, name: "hours" });
+    expect(archived.milestones).toEqual([
+      expect.objectContaining({ id: 20, name: "Release" }),
+    ]);
+    expect(archived.users).toEqual([
+      expect.objectContaining({ id: 30, username: "owner", included: false }),
+    ]);
 
     const editedWorkItems = archived.workItems.map((item) => ({
       ...item,
@@ -289,8 +320,15 @@ describe("local UI backend", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         sessionId: archived.sessionId,
+        milestones: archived.milestones.map((milestone) => ({
+          id: milestone["id"],
+          name: "Edited milestone through local UI",
+        })),
         boards: archived.boards,
+        users: archived.users.map((user) => ({ id: user["id"], included: false })),
         workItems: editedWorkItems,
+        inviteUsers: false,
+        includeAssignments: false,
       }),
     });
     expect(planned.status).toBe(200);
@@ -317,10 +355,20 @@ describe("local UI backend", () => {
 
     const manifest = JSON.parse(
       await readFile(join(sessionReportDirectory, "edit-manifest.json"), "utf8"),
-    ) as { schemaVersion: number; zipHash: string; workItems: Array<{ title: string }> };
-    expect(manifest.schemaVersion).toBe(2);
+    ) as {
+      schemaVersion: number;
+      zipHash: string;
+      milestones: Array<{ name: string }>;
+      users: Array<{ included: boolean }>;
+      includeAssignments: boolean;
+      workItems: Array<{ title: string }>;
+    };
+    expect(manifest.schemaVersion).toBe(4);
     expect(manifest.zipHash).toMatch(/^[a-f0-9]{64}$/u);
     expect(manifest.workItems[0]?.title).toBe("Edited through local UI");
+    expect(manifest.milestones[0]?.name).toBe("Edited milestone through local UI");
+    expect(manifest.users[0]?.included).toBe(false);
+    expect(manifest.includeAssignments).toBe(false);
     for (const file of [
       "preflight-report.json",
       "import-plan.json",
@@ -334,9 +382,10 @@ describe("local UI backend", () => {
     expect(download.status).toBe(200);
     expect(download.headers.get("content-disposition")).toContain("attachment");
     const plan = (await download.json()) as {
-      dataset: { workItems: Array<{ title: string }> };
+      dataset: { users: unknown[]; workItems: Array<{ title: string }> };
     };
     expect(plan.dataset.workItems[0]?.title).toBe("Edited through local UI");
+    expect(plan.dataset.users).toEqual([]);
 
     const manifestDownload = await fetch(
       `${address.url}${planResponse.manifestDownloadUrl}`,
@@ -345,7 +394,7 @@ describe("local UI backend", () => {
     expect(manifestDownload.headers.get("content-disposition")).toContain("attachment");
     expect(await manifestDownload.json()).toEqual(
       expect.objectContaining({
-        schemaVersion: 2,
+        schemaVersion: 4,
         zipHash: manifest.zipHash,
       }),
     );
@@ -459,13 +508,22 @@ describe("local UI backend", () => {
       executionRunner: runner,
     });
     const archived = await uploadFixture(address.url);
-    const plan = await generateFixturePlan(address.url, archived, "Renamed project");
+    const plan = await generateFixturePlan(
+      address.url,
+      archived,
+      "Renamed project",
+      undefined,
+      true,
+    );
     expect(plan.execution).toEqual(
       expect.objectContaining({
         action: "create-project",
         projectName: "Renamed project",
         planRevision: plan.planRevision,
         apiKeyConfigured: true,
+        inviteUsers: true,
+        selectedPeople: 1,
+        includeAssignments: false,
         executeUrl: "/api/execute",
       }),
     );
@@ -526,8 +584,12 @@ describe("local UI backend", () => {
       JSON.parse(await readFile(executionManifestPath, "utf8")),
     ).toEqual(
       expect.objectContaining({
-        schemaVersion: 2,
+        schemaVersion: 4,
         project: expect.objectContaining({ name: "Renamed project" }),
+        milestones: [expect.objectContaining({ name: "Release renamed" })],
+        boards: [expect.objectContaining({ name: "Main board renamed" })],
+        users: [expect.objectContaining({ id: 30, included: true })],
+        includeAssignments: false,
       }),
     );
     const executionUserMappingPath = optionValue(runnerArgv, "--user-mapping");
@@ -541,6 +603,7 @@ describe("local UI backend", () => {
     );
     expect(runnerArgv).toContain("--create-project");
     expect(runnerArgv).toContain("--execute");
+    expect(runnerArgv).toContain("--invite-users");
     expect(runnerArgv.join(" ")).not.toContain(apiKey);
 
     const duplicate = await fetch(`${address.url}/api/execute`, {
@@ -1234,11 +1297,10 @@ describe("local UI backend", () => {
     });
     const archived = await uploadFixture(address.url);
 
-    // The same shaped import differs only by cost metric, so the reviewed
-    // revision must differ too; otherwise a stale token could execute a
-    // creation the operator never confirmed.
+    // The ZIP metric is used when no override is supplied. An explicit CLI/API
+    // override remains part of the reviewed revision for forward compatibility.
     const withoutMetric = await generateFixturePlan(address.url, archived, "Template copy");
-    expect(withoutMetric.execution.costMetric).toBeNull();
+    expect(withoutMetric.execution.costMetric).toBe("hours");
     const plan = await generateFixturePlan(address.url, archived, "Template copy", "  points  ");
     expect(plan.execution.costMetric).toBe("points");
     expect(plan.planRevision).not.toBe(withoutMetric.planRevision);

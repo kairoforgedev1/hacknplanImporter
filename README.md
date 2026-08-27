@@ -63,8 +63,10 @@ confirmed Execute action contacts HacknPlan or permits writes.
 In the editor you can:
 
 - include or exclude boards and work items
-- choose the new destination-project name and rename retained boards
-- set an explicit cost metric when the source project cannot be read (see below)
+- choose the new destination-project name and rename milestones and retained boards
+- select only the source-project people who should be mapped or invited; nobody is selected by default
+- leave **Restore ticket assignments** off (the default) to import every ticket unassigned, or enable it to restore assignments only for selected people
+- review the cost metric automatically reused from the ZIP export
 - retain a ticket-ID selection such as `1-20,24`
 - bulk-assign every included ticket to a stage such as `Planned`
 - search the source data and edit titles, descriptions, boards, stages, categories, priorities,
@@ -79,9 +81,10 @@ reports/ui-sessions/<session-id>/revisions/<plan-revision>/edit-manifest.json
 reports/ui-sessions/<session-id>/revisions/<plan-revision>/import-plan.json
 ```
 
-The edit manifest contains the complete selection, is tied to the source project and exact ZIP
-SHA-256, and preserves immutable source IDs. Apply it in the CLI by passing the same unmodified
-source ZIP:
+The schema-v4 edit manifest contains the complete board, work-item, milestone-name, user, and
+assignment-policy selection. It is tied to the source project and exact ZIP SHA-256 and preserves
+immutable source IDs. Older schema-v1, schema-v2, and schema-v3 manifests remain supported. Apply a manifest in the CLI by
+passing the same unmodified source ZIP:
 
 ```bash
 npm run importer -- \
@@ -96,16 +99,15 @@ so the saved source-ID mappings continue to describe the same selected dataset.
 
 ### Reusing an export as a template
 
-Creating a project requires a string `costMetric`, and the CSV's numeric `CostMetricId` is never
-translated for you. Normally the importer reads the authoritative value from the source project.
-When the export is used as a template whose source project has been deleted, or belongs to an
-account this key cannot read, that lookup returns only a `SOURCE_PROJECT_UNAVAILABLE` warning and
-the value stays unknown.
+Creating a project requires a string `costMetric`, while the CSV stores a numeric `CostMetricId`.
+The importer converts the known export IDs (`1` = `hours`, `2` = `days`, `3` = `points`) and reuses
+that value automatically. The editor displays the ZIP value as read-only because it is part of the
+source project rather than an import-shaping choice. This also lets an export serve as a template
+after its original HacknPlan project has been deleted or is no longer accessible.
 
-Fill in the editor's **Cost metric** field for that case, or pass `--cost-metric` in the CLI. The
-value is part of the reviewed plan revision, so changing it invalidates a previously confirmed
-execution token rather than silently altering what gets created. Leave the field blank to keep
-reading the value from the source project.
+An explicit CLI `--cost-metric` remains available as a forward-compatibility override for an
+unknown future export ID. Overrides are bound to the reviewed plan revision, so changing one
+invalidates a previously confirmed execution token.
 
 ### Execute from the UI
 
@@ -114,6 +116,14 @@ HacknPlan**. The confirmation dialog shows the exact new project name and select
 requires you to type that project name and acknowledge that real data will be created. When the
 plan safely matches an incomplete saved import, the action is instead labeled **Resume project
 import** and identifies the confirmed destination project ID.
+
+The **People to add** section is opt-in. Selecting a person retains that source user for mapping
+and invitation. **Restore ticket assignments** is a separate option and is off by default: with it
+off, every imported ticket is unassigned even when people are added to the project; with it on,
+assignments are restored only for selected people. Worklogs belonging to unselected people are
+omitted. During execution, an existing destination member is reused. A missing member is invited
+only when the live source lookup provides an authoritative email address. The execution
+confirmation shows both the selected-person count and assignment policy.
 
 On the first execution, the importer creates a new HacknPlan project. HacknPlan's empty automatic
 board may be renamed and reused for the first retained board; other retained boards are created.
@@ -212,7 +222,9 @@ npm run importer -- \
   --execute
 ```
 
-The CSV's numeric `CostMetricId` is not sent to the API. The live create-project schema requires a string `costMetric`. The importer first attempts to read the authoritative value from the accessible source project; if it cannot, provide `--cost-metric`. It will not guess.
+The live create-project schema requires a string `costMetric`, so the importer converts the ZIP's
+known numeric `CostMetricId` to its API name and reuses it automatically. `--cost-metric` overrides
+that conversion and is normally needed only if HacknPlan introduces an unknown export ID.
 
 HacknPlan does not document automatic default-board creation as an invariant. After creating a project, the importer inspects the project and boards. A single empty board may be reused only when the state proves this importer just created the destination; otherwise source boards are created normally. Nothing is deleted if an extra board exists.
 
@@ -252,6 +264,12 @@ Numeric source IDs are never reused. Missing or ambiguous required values stop w
 ## Users, mappings, and invitations
 
 Exported project-user rows contain no email address. The importer tries to read the live source project's users and matches primarily by HacknPlan user ID. It then maps existing destination members by authoritative global ID/email.
+
+In the local UI, choose people under **Shape import → People to add**. Nobody is selected by
+default. Generating a UI plan with one or more selected people binds that selection and invitation
+permission to the reviewed plan revision; executing that plan automatically enables the same
+`--invite-users` behavior. Downloaded manifests retain the selection, but a manual CLI execution
+still requires the explicit `--invite-users` flag before invitations are allowed.
 
 Generated mappings are written to:
 
@@ -475,9 +493,9 @@ rather than the cause.
 
 ### `PROJECT_COST_METRIC_UNRESOLVED`
 
-The preflight succeeded but the source project was not readable, and no explicit value was given.
-Set the editor's **Cost metric** field or pass `--cost-metric`. See
-[Reusing an export as a template](#reusing-an-export-as-a-template).
+The ZIP contains an unrecognized `CostMetricId`, the source project did not provide a usable value,
+and no explicit CLI override was given. Pass `--cost-metric`; the browser intentionally keeps this
+source setting read-only. See [Reusing an export as a template](#reusing-an-export-as-a-template).
 
 ### Missing category, stage, or importance level
 
@@ -503,13 +521,22 @@ state file outside the active state directory instead of destroying it. Then upl
 and regenerate the exact shaped plan. The UI must show **Create project in HacknPlan** with no
 destination project ID; a page that still says **Resume** is stale and must not be executed.
 
-### `board.projectId must be an integer`
+### `board.projectId` or `board.boardId` must be an integer
 
-Some live board mutation responses omit the documented `projectId` even after the board update has
-committed. Current versions restore that one field from the project-scoped request path and still
-reject malformed read responses or conflicting IDs. Restart the UI after updating, regenerate the
-same shaped plan, confirm the recorded destination project ID, and retry. The saved state reuses the
-existing project, milestone, and board; do not delete them or start a second project.
+Some live board update responses omit documented identity fields even after the update has
+committed. Current versions ignore the incomplete update body and read the board back from its
+authoritative project/board URL, validating both IDs before continuing. Restart the UI after
+updating, regenerate the same shaped plan, confirm the recorded destination project ID, and retry.
+The saved state reuses the existing project, milestone, and board; do not delete them or start a
+second project.
+
+### Work-item creation reports HTTP `201` as a failure
+
+HacknPlan work-item creation can return either `200` or `201`, and work-item creator and assignee
+records embed compact users without the fields returned by full user endpoints. Current versions
+accept both successful statuses and decode those compact users separately. If an older version
+stopped after showing a generated work-item ID, do not immediately retry: the request committed and
+its local source-to-destination mapping must be recovered first to prevent a duplicate.
 
 ### `429` or temporary server failures
 

@@ -36,6 +36,20 @@ const boardEditSchema = z
   })
   .strict();
 
+const milestoneEditSchema = z
+  .object({
+    id: safePositiveInteger,
+    name: editableName,
+  })
+  .strict();
+
+const userEditSchema = z
+  .object({
+    id: safePositiveInteger,
+    included: z.boolean(),
+  })
+  .strict();
+
 const workItemEditSchema = z
   .object({
     id: safePositiveInteger,
@@ -71,9 +85,38 @@ const editManifestV2Schema = z
   })
   .strict();
 
+const editManifestV3Schema = z
+  .object({
+    schemaVersion: z.literal(3),
+    zipHash: z.string().regex(/^[a-fA-F0-9]{64}$/u),
+    sourceProjectId: safePositiveInteger,
+    project: projectEditSchema,
+    milestones: z.array(milestoneEditSchema).max(100_000),
+    boards: z.array(boardEditSchema).max(100_000),
+    users: z.array(userEditSchema).max(1_000_000),
+    workItems: z.array(workItemEditSchema).max(1_000_000),
+  })
+  .strict();
+
+const editManifestV4Schema = z
+  .object({
+    schemaVersion: z.literal(4),
+    zipHash: z.string().regex(/^[a-fA-F0-9]{64}$/u),
+    sourceProjectId: safePositiveInteger,
+    project: projectEditSchema,
+    milestones: z.array(milestoneEditSchema).max(100_000),
+    boards: z.array(boardEditSchema).max(100_000),
+    users: z.array(userEditSchema).max(1_000_000),
+    includeAssignments: z.boolean(),
+    workItems: z.array(workItemEditSchema).max(1_000_000),
+  })
+  .strict();
+
 const supportedEditManifestSchema = z.discriminatedUnion("schemaVersion", [
   editManifestV1Schema,
   editManifestV2Schema,
+  editManifestV3Schema,
+  editManifestV4Schema,
 ]);
 
 export interface EditManifestProject {
@@ -90,6 +133,19 @@ export interface EditManifestBoard {
   readonly description: string;
   readonly info: string;
   readonly milestoneId: number | null;
+}
+
+export interface EditManifestMilestone {
+  /** Immutable source milestone ID. */
+  readonly id: number;
+  readonly name: string;
+}
+
+export interface EditManifestUser {
+  /** Immutable source HacknPlan user ID. */
+  readonly id: number;
+  /** Retain this person for mapping/invitation and ticket assignments. */
+  readonly included: boolean;
 }
 
 export interface EditManifestWorkItem {
@@ -124,8 +180,34 @@ export interface EditManifestV2 {
   readonly workItems: readonly EditManifestWorkItem[];
 }
 
-/** Accepted manifest inputs. Newly generated and applied manifests are canonical schema v2. */
-export type EditManifest = EditManifestV1 | EditManifestV2;
+export interface EditManifestV3 {
+  readonly schemaVersion: 3;
+  /** SHA-256 of the complete source ZIP. */
+  readonly zipHash: string;
+  readonly sourceProjectId: number;
+  readonly project: EditManifestProject;
+  readonly milestones: readonly EditManifestMilestone[];
+  readonly boards: readonly EditManifestBoard[];
+  readonly users: readonly EditManifestUser[];
+  readonly workItems: readonly EditManifestWorkItem[];
+}
+
+export interface EditManifestV4 {
+  readonly schemaVersion: 4;
+  /** SHA-256 of the complete source ZIP. */
+  readonly zipHash: string;
+  readonly sourceProjectId: number;
+  readonly project: EditManifestProject;
+  readonly milestones: readonly EditManifestMilestone[];
+  readonly boards: readonly EditManifestBoard[];
+  readonly users: readonly EditManifestUser[];
+  /** Restore source work-item assignments for retained users. */
+  readonly includeAssignments: boolean;
+  readonly workItems: readonly EditManifestWorkItem[];
+}
+
+/** Accepted manifest inputs. Newly generated and applied manifests are canonical schema v4. */
+export type EditManifest = EditManifestV1 | EditManifestV2 | EditManifestV3 | EditManifestV4;
 
 export type EditManifestErrorCode =
   | "INVALID_MANIFEST"
@@ -160,6 +242,8 @@ export interface EditManifestCountChange {
 export interface AppliedEditSummary {
   readonly counts: {
     readonly boards: EditManifestCountChange;
+    readonly milestones: EditManifestCountChange;
+    readonly projectUsers: EditManifestCountChange;
     readonly workItems: EditManifestCountChange;
     readonly assignments: EditManifestCountChange;
     readonly subtasks: EditManifestCountChange;
@@ -168,6 +252,7 @@ export interface AppliedEditSummary {
     readonly worklogs: EditManifestCountChange;
   };
   readonly editedProject: boolean;
+  readonly editedMilestones: number;
   readonly editedBoards: number;
   readonly editedWorkItems: number;
   readonly warnings: readonly {
@@ -178,7 +263,7 @@ export interface AppliedEditSummary {
 }
 
 export interface AppliedEditManifest {
-  readonly manifest: EditManifestV2;
+  readonly manifest: EditManifestV4;
   readonly model: HacknPlanExport;
   readonly preflight: PreflightResult;
   readonly summary: AppliedEditSummary;
@@ -200,10 +285,10 @@ function sourceProject(model: HacknPlanExport): HacknPlanExport["projects"][numb
   return project;
 }
 
-export function createEditManifest(source: EditableExportSource): EditManifestV2 {
+export function createEditManifest(source: EditableExportSource): EditManifestV4 {
   const project = sourceProject(source.model);
   return {
-    schemaVersion: 2,
+    schemaVersion: 4,
     zipHash: source.zipHash.toLowerCase(),
     sourceProjectId: project.projectId,
     project: {
@@ -211,6 +296,10 @@ export function createEditManifest(source: EditableExportSource): EditManifestV2
       description: project.description,
       info: project.info,
     },
+    milestones: source.model.milestones.map((milestone) => ({
+      id: milestone.milestoneId,
+      name: milestone.name,
+    })),
     boards: source.model.boards.map((board) => ({
       id: board.boardId,
       included: true,
@@ -219,6 +308,11 @@ export function createEditManifest(source: EditableExportSource): EditManifestV2
       info: board.info,
       milestoneId: board.milestoneId,
     })),
+    users: source.model.projectUsers.map((user) => ({
+      id: user.userId,
+      included: true,
+    })),
+    includeAssignments: true,
     workItems: source.model.workItems.map((workItem) => ({
       id: workItem.workItemId,
       included: true,
@@ -238,7 +332,7 @@ function parseManifest(value: unknown): EditManifest {
   if (!parsed.success) {
     throw new EditManifestError(
       "INVALID_MANIFEST",
-      "Edit manifest does not match supported schema versions 1 or 2",
+      "Edit manifest does not match supported schema versions 1, 2, 3, or 4",
       parsed.error.issues.map(
         (issue) => `${issue.path.map(String).join(".") || "manifest"}: ${issue.message}`,
       ),
@@ -252,17 +346,37 @@ function parseManifest(value: unknown): EditManifest {
 
 function canonicalManifest(
   manifest: EditManifest,
-  project: HacknPlanExport["projects"][number],
-): EditManifestV2 {
-  if (manifest.schemaVersion === 2) return manifest;
+  model: HacknPlanExport,
+): EditManifestV4 {
+  if (manifest.schemaVersion === 4) return manifest;
+  const project = sourceProject(model);
   return {
-    ...manifest,
-    schemaVersion: 2,
-    project: {
-      name: project.name,
-      description: project.description,
-      info: project.info,
-    },
+    schemaVersion: 4,
+    zipHash: manifest.zipHash,
+    sourceProjectId: manifest.sourceProjectId,
+    project:
+      manifest.schemaVersion === 1
+        ? {
+            name: project.name,
+            description: project.description,
+            info: project.info,
+          }
+        : manifest.project,
+    milestones:
+      manifest.schemaVersion === 3
+        ? manifest.milestones
+        : model.milestones.map((milestone) => ({
+            id: milestone.milestoneId,
+            name: milestone.name,
+          })),
+    boards: manifest.boards,
+    users:
+      manifest.schemaVersion === 3
+        ? manifest.users
+        : model.projectUsers.map((user) => ({ id: user.userId, included: true })),
+    // Legacy manifests always restored retained assignment rows.
+    includeAssignments: true,
+    workItems: manifest.workItems,
   };
 }
 
@@ -329,6 +443,13 @@ function changedBoard(
   );
 }
 
+function changedMilestone(
+  source: HacknPlanExport["milestones"][number],
+  edit: EditManifestMilestone,
+): boolean {
+  return edit.name !== source.name;
+}
+
 function changedWorkItem(
   source: HacknPlanExport["workItems"][number],
   edit: EditManifestWorkItem,
@@ -365,13 +486,23 @@ export function applyEditManifest(
       `Edit manifest source project ${String(parsedManifest.sourceProjectId)} does not match export project ${String(expectedProjectId)}`,
     );
   }
-  const manifest = canonicalManifest(parsedManifest, sourceProjectRow);
+  const manifest = canonicalManifest(parsedManifest, source.model);
 
+  const sourceMilestoneIds = new Set(
+    source.model.milestones.map((milestone) => milestone.milestoneId),
+  );
   const sourceBoardIds = new Set(source.model.boards.map((board) => board.boardId));
+  const sourceUserIds = new Set(source.model.projectUsers.map((user) => user.userId));
   const sourceWorkItemIds = new Set(source.model.workItems.map((item) => item.workItemId));
+  const milestoneEdits = exactEditsById(
+    manifest.milestones,
+    sourceMilestoneIds,
+    "milestone",
+  );
   const boardEdits = exactEditsById(manifest.boards, sourceBoardIds, "board");
+  const userEdits = exactEditsById(manifest.users, sourceUserIds, "project user");
   const workItemEdits = exactEditsById(manifest.workItems, sourceWorkItemIds, "work item");
-  const milestoneIds = new Set(source.model.milestones.map((item) => item.milestoneId));
+  const milestoneIds = sourceMilestoneIds;
   const categoryIds = new Set(source.model.categories.map((item) => item.categoryId));
   const stageIds = new Set(source.model.stages.map((item) => item.stageId));
   const importanceIds = new Set(
@@ -392,6 +523,9 @@ export function applyEditManifest(
   );
   const includedWorkItemIds = new Set(
     manifest.workItems.filter((workItem) => workItem.included).map((workItem) => workItem.id),
+  );
+  const includedUserIds = new Set(
+    manifest.users.filter((user) => user.included).map((user) => user.id),
   );
   for (const edit of manifest.workItems) {
     if (edit.boardId !== null) {
@@ -420,6 +554,11 @@ export function applyEditManifest(
     }
   }
 
+  const milestones = source.model.milestones.map((milestone) => {
+    const edit = milestoneEdits.get(milestone.milestoneId);
+    if (edit === undefined) throw new TypeError("Validated milestone edit disappeared");
+    return { ...milestone, name: edit.name };
+  });
   const boards = source.model.boards
     .filter((board) => boardEdits.get(board.boardId)?.included === true)
     .map((board) => {
@@ -442,6 +581,14 @@ export function applyEditManifest(
         ...item,
         title: edit.title,
         description: edit.description,
+        // Historical creators cannot be restored through the supported API.
+        // Once a source user is intentionally excluded, retaining this ID
+        // would make the shaped import dataset internally inconsistent even
+        // though no destination creator mutation would ever use it.
+        creatorUserId:
+          item.creatorUserId !== null && !includedUserIds.has(item.creatorUserId)
+            ? null
+            : item.creatorUserId,
         boardId: edit.boardId,
         stageId: edit.stageId,
         categoryId: edit.categoryId,
@@ -450,8 +597,14 @@ export function applyEditManifest(
       };
     });
   const subtasks = source.model.subtasks.filter((row) => includedWorkItemIds.has(row.workItemId));
-  const workItemUsers = source.model.workItemUsers.filter((row) =>
-    includedWorkItemIds.has(row.workItemId),
+  const projectUsers = source.model.projectUsers.filter(
+    (user) => userEdits.get(user.userId)?.included === true,
+  );
+  const workItemUsers = source.model.workItemUsers.filter(
+    (row) =>
+      manifest.includeAssignments &&
+      includedWorkItemIds.has(row.workItemId) &&
+      includedUserIds.has(row.userId),
   );
   const workItemDependencies = source.model.workItemDependencies.filter(
     (row) =>
@@ -461,8 +614,8 @@ export function applyEditManifest(
   const workItemTags = source.model.workItemTags.filter((row) =>
     includedWorkItemIds.has(row.workItemId),
   );
-  const workItemWorklogs = source.model.workItemWorklogs.filter((row) =>
-    includedWorkItemIds.has(row.workItemId),
+  const workItemWorklogs = source.model.workItemWorklogs.filter(
+    (row) => includedWorkItemIds.has(row.workItemId) && includedUserIds.has(row.userId),
   );
   const projects = source.model.projects.map((project) => ({
     ...project,
@@ -473,7 +626,9 @@ export function applyEditManifest(
   const model: HacknPlanExport = {
     ...source.model,
     projects,
+    milestones,
     boards,
+    projectUsers,
     workItems,
     subtasks,
     workItemUsers,
@@ -503,11 +658,37 @@ export function applyEditManifest(
   };
   addRemovedWarning("BOARDS_EXCLUDED", "board(s)", source.model.boards.length, boards.length);
   addRemovedWarning(
+    "PROJECT_USERS_EXCLUDED",
+    "project user(s)",
+    source.model.projectUsers.length,
+    projectUsers.length,
+  );
+  addRemovedWarning(
     "WORK_ITEMS_EXCLUDED",
     "work item(s)",
     source.model.workItems.length,
     workItems.length,
   );
+  if (!manifest.includeAssignments && source.model.workItemUsers.length > 0) {
+    warnings.push({
+      code: "WORK_ITEM_ASSIGNMENTS_EXCLUDED",
+      message: `${String(source.model.workItemUsers.length)} source work-item assignment(s) excluded by operator choice`,
+      count: source.model.workItemUsers.length,
+    });
+  }
+  const clearedCreatorReferences = source.model.workItems.filter(
+    (item) =>
+      includedWorkItemIds.has(item.workItemId) &&
+      item.creatorUserId !== null &&
+      !includedUserIds.has(item.creatorUserId),
+  ).length;
+  if (clearedCreatorReferences > 0) {
+    warnings.push({
+      code: "WORK_ITEM_CREATOR_REFERENCES_CLEARED",
+      message: `${String(clearedCreatorReferences)} historical work-item creator reference(s) cleared because those source users were not selected`,
+      count: clearedCreatorReferences,
+    });
+  }
   const cascadedSource =
     source.model.subtasks.length +
     source.model.workItemUsers.length +
@@ -533,7 +714,9 @@ export function applyEditManifest(
     preflight,
     summary: {
       counts: {
+        milestones: countChange(source.model.milestones.length, milestones.length),
         boards: countChange(source.model.boards.length, boards.length),
+        projectUsers: countChange(source.model.projectUsers.length, projectUsers.length),
         workItems: countChange(source.model.workItems.length, workItems.length),
         assignments: countChange(source.model.workItemUsers.length, workItemUsers.length),
         subtasks: countChange(source.model.subtasks.length, subtasks.length),
@@ -548,6 +731,10 @@ export function applyEditManifest(
         manifest.project.name !== sourceProjectRow.name ||
         manifest.project.description !== sourceProjectRow.description ||
         manifest.project.info !== sourceProjectRow.info,
+      editedMilestones: source.model.milestones.filter((milestone) => {
+        const edit = milestoneEdits.get(milestone.milestoneId);
+        return edit !== undefined && changedMilestone(milestone, edit);
+      }).length,
       editedBoards: source.model.boards.filter((board) => {
         const edit = boardEdits.get(board.boardId);
         return edit !== undefined && changedBoard(board, edit);

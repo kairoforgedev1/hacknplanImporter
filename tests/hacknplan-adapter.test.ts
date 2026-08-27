@@ -392,6 +392,28 @@ describe("HacknPlanImportAdapter request mappings", () => {
     });
   });
 
+  it("uses full board replacement and omits source-null optional fields", async () => {
+    const updateBoard = vi.fn(async () =>
+      boardFixture({ milestoneId: null, startDate: null, dueDate: null }),
+    );
+    const adapter = new HacknPlanImportAdapter(clientStub({ updateBoard }));
+
+    await adapter.updateBoard(10, 20, {
+      name: "Board",
+      description: "",
+      generalInfo: "",
+      milestoneId: null,
+      startingDate: null,
+      dueDate: null,
+    });
+
+    expect(updateBoard).toHaveBeenCalledWith(10, 20, {
+      name: "Board",
+      description: "",
+      generalInfo: "",
+    });
+  });
+
   it("refuses stage creation because v0 does not define the accepted status values", async () => {
     const createProjectStage = vi.fn(async () => stageFixture());
     const adapter = new HacknPlanImportAdapter(clientStub({ createProjectStage }));

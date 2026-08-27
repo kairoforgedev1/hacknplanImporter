@@ -9,6 +9,25 @@ export interface User {
   creationDate: IsoDateTime;
 }
 
+/** Compact user representation embedded in work-item responses. */
+export interface WorkItemUser {
+  id: number;
+  username: string;
+  name: string;
+  email?: string;
+  creationDate?: IsoDateTime;
+}
+
+/** Project membership representation embedded in a work item's assignee list. */
+export interface WorkItemProjectUser {
+  projectId: number;
+  user: WorkItemUser;
+  isAdmin: boolean;
+  isGuest: boolean;
+  isActive: boolean;
+  creationDate: IsoDateTime;
+}
+
 export interface ProjectModuleConfig {
   workItems: boolean;
   workItemCategories: boolean;
@@ -290,9 +309,9 @@ export interface WorkItem {
   updateDate?: IsoDateTime | null;
   closingDate?: IsoDateTime | null;
   creationDate: IsoDateTime;
-  user?: User | null;
+  user?: WorkItemUser | null;
   board?: Board | null;
-  assignedUsers?: ProjectUser[];
+  assignedUsers?: WorkItemProjectUser[];
   tags?: ProjectTag[];
   importanceLevel?: ProjectImportanceLevel | null;
   picture?: WorkItemAttachment | null;

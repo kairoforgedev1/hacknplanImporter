@@ -49,7 +49,7 @@ class FakeImportClient implements ImportClient {
   ];
   createWorkItemCalls = 0;
   crashOnCreateCall: number | undefined = undefined;
-  patchBoardErrorAfterCommit: Error | undefined = undefined;
+  updateBoardErrorAfterCommit: Error | undefined = undefined;
   createAutomaticBoard = false;
   externalWorkItemOnProjectCreate = false;
   sourceDefaultBoardId: number | null | undefined = 20;
@@ -163,13 +163,13 @@ class FakeImportClient implements ImportClient {
     return structuredClone(value);
   }
 
-  async patchBoard(_projectId: number, boardId: number, input: CreateBoardInput): Promise<ApiBoard> {
-    this.mutations.push(`patchBoard:${input.name}`);
+  async updateBoard(_projectId: number, boardId: number, input: CreateBoardInput): Promise<ApiBoard> {
+    this.mutations.push(`updateBoard:${input.name}`);
     const value = boardFromInput(boardId, input);
     const index = this.boards.findIndex((board) => board.id === boardId);
     if (index >= 0) this.boards[index] = value;
-    const error = this.patchBoardErrorAfterCommit;
-    this.patchBoardErrorAfterCommit = undefined;
+    const error = this.updateBoardErrorAfterCommit;
+    this.updateBoardErrorAfterCommit = undefined;
     if (error !== undefined) throw error;
     return structuredClone(value);
   }
@@ -625,7 +625,7 @@ describe("importer production safety", () => {
         { client, stateStore: new MemoryImportStateStore() },
       ),
     ).rejects.toThrow("cannot be reused");
-    expect(client.mutations.some((operation) => operation.startsWith("patchBoard:"))).toBe(false);
+    expect(client.mutations.some((operation) => operation.startsWith("updateBoard:"))).toBe(false);
   });
 
   it("prefers the live source default board when reusing an automatic board", async () => {
@@ -651,12 +651,12 @@ describe("importer production safety", () => {
       { client, stateStore: new MemoryImportStateStore() },
     );
 
-    expect(client.mutations.find((operation) => operation.startsWith("patchBoard:"))).toBe(
-      "patchBoard:Live default",
+    expect(client.mutations.find((operation) => operation.startsWith("updateBoard:"))).toBe(
+      "updateBoard:Live default",
     );
   });
 
-  it("PATCHes the sole automatic board even when its name already matches", async () => {
+  it("replaces the sole automatic board even when its name already matches", async () => {
     const client = new FakeImportClient();
     client.projects.delete(TARGET_PROJECT_ID);
     client.createAutomaticBoard = true;
@@ -670,7 +670,7 @@ describe("importer production safety", () => {
       { client, stateStore: new MemoryImportStateStore() },
     );
 
-    expect(client.mutations).toContain("patchBoard:Automatic");
+    expect(client.mutations).toContain("updateBoard:Automatic");
     expect(client.boards[0]).toMatchObject({
       name: "Automatic",
       description: "Must be restored",
@@ -678,12 +678,12 @@ describe("importer production safety", () => {
     });
   });
 
-  it("resumes without duplicating a board after its PATCH committed but its response failed", async () => {
+  it("resumes without duplicating a board after its update committed but its response failed", async () => {
     const client = new FakeImportClient();
     const stateStore = new MemoryImportStateStore();
     client.projects.delete(TARGET_PROJECT_ID);
     client.createAutomaticBoard = true;
-    client.patchBoardErrorAfterCommit = new Error("board.projectId must be an integer.");
+    client.updateBoardErrorAfterCommit = new Error("board.boardId must be an integer.");
     const source = dataset();
 
     await expect(
@@ -692,7 +692,7 @@ describe("importer production safety", () => {
         { execute: true, target: { kind: "create" }, verify: false },
         { client, stateStore },
       ),
-    ).rejects.toThrow("board.projectId must be an integer");
+    ).rejects.toThrow("board.boardId must be an integer");
 
     const interrupted = stateStore.states.get(ZIP_HASH);
     expect(interrupted?.destinationProjectId).toBe(TARGET_PROJECT_ID);
@@ -710,6 +710,40 @@ describe("importer production safety", () => {
     expect(client.boards).toHaveLength(1);
     expect(client.workItems).toHaveLength(1);
     expect(client.mutations.filter((operation) => operation === "createProject")).toHaveLength(1);
+  });
+
+  it("reapplies a mapped board when its phase is incomplete", async () => {
+    const client = new FakeImportClient();
+    const stateStore = new MemoryImportStateStore();
+    client.projects.delete(TARGET_PROJECT_ID);
+    client.createAutomaticBoard = true;
+    const source = dataset();
+
+    await executeImport(
+      source,
+      { execute: true, target: { kind: "create" }, verify: false },
+      { client, stateStore },
+    );
+
+    const state = stateStore.states.get(ZIP_HASH);
+    if (state === undefined) throw new Error("expected saved import state");
+    state.completedPhases = state.completedPhases.filter((phase) => phase !== "boards");
+    client.boards[0]!.dueDate = "2026-09-25T00:00:00Z";
+    const updatesBeforeResume = client.mutations.filter((value) =>
+      value.startsWith("updateBoard:"),
+    ).length;
+
+    await executeImport(
+      source,
+      { execute: true, target: { kind: "create" }, verify: false },
+      { client, stateStore },
+    );
+
+    expect(client.boards).toHaveLength(1);
+    expect(client.boards[0]?.dueDate).toBeNull();
+    expect(
+      client.mutations.filter((value) => value.startsWith("updateBoard:")).length,
+    ).toBe(updatesBeforeResume + 1);
   });
 
   it("gives explicit project-creation configuration precedence over live source values", async () => {
@@ -742,6 +776,22 @@ describe("importer production safety", () => {
       destinationCreatedByImporter: true,
     });
     expect(completedState?.projectCreationAttempt).toBeUndefined();
+  });
+
+  it("reuses the exported cost metric before the live source value", async () => {
+    const client = new FakeImportClient();
+    const stateStore = new MemoryImportStateStore();
+    client.projects.delete(TARGET_PROJECT_ID);
+    const source = dataset();
+    source.sourceProject.costMetricId = 1;
+
+    await executeImport(
+      source,
+      { execute: true, target: { kind: "create" }, verify: false },
+      { client, stateStore },
+    );
+
+    expect(client.lastCreateProjectInput).toMatchObject({ costMetric: "hours" });
   });
 
   it("rejects invalid explicit project-creation values before mutation", async () => {

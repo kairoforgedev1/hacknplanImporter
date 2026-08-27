@@ -15,7 +15,9 @@ import type {
   WorkItem,
   WorkItemAttachment,
   WorkItemDependency,
+  WorkItemProjectUser,
   WorkItemSubTask,
+  WorkItemUser,
 } from "./types.js";
 
 type Decoder<T> = (value: unknown) => T;
@@ -146,6 +148,27 @@ export function decodeUser(value: unknown): User {
   return result as unknown as User;
 }
 
+function decodeWorkItemUser(value: unknown): WorkItemUser {
+  const result = object(value, "workItem.user");
+  integer(result, "id", "workItem.user");
+  string(result, "username", "workItem.user");
+  string(result, "name", "workItem.user");
+  optionalString(result, "email", "workItem.user");
+  optionalString(result, "creationDate", "workItem.user");
+  return result as unknown as WorkItemUser;
+}
+
+function decodeWorkItemProjectUser(value: unknown): WorkItemProjectUser {
+  const result = object(value, "workItem.assignedUser");
+  integer(result, "projectId", "workItem.assignedUser");
+  decodeWorkItemUser(result["user"]);
+  boolean(result, "isAdmin", "workItem.assignedUser");
+  boolean(result, "isGuest", "workItem.assignedUser");
+  boolean(result, "isActive", "workItem.assignedUser");
+  string(result, "creationDate", "workItem.assignedUser");
+  return result as unknown as WorkItemProjectUser;
+}
+
 export function decodeProject(value: unknown): Project {
   const result = object(value, "project");
   integer(result, "id", "project");
@@ -210,11 +233,11 @@ export function decodeBoard(value: unknown): Board {
 }
 
 /**
- * HacknPlan's live board mutation responses can omit `projectId` even though
- * the documented board representation includes it. The request path already
- * supplies the authoritative project ID, so mutation endpoints may restore
- * only that omitted field. Read/list responses continue to use the strict
- * decoder, and an explicitly conflicting response is always rejected.
+ * HacknPlan's live board-create response can omit `projectId` even though the
+ * documented board representation includes it. The request path already
+ * supplies the authoritative project ID, so create may restore only that
+ * omitted field. Known-board updates are followed by an authoritative GET
+ * instead because their mutation responses can omit several identity fields.
  */
 export function decodeBoardMutation(value: unknown, expectedProjectId: number): Board {
   const result = object(value, "board");
@@ -279,9 +302,9 @@ export function decodeWorkItem(value: unknown): WorkItem {
   optionalFiniteNumber(result, "loggedCost", "workItem");
   optionalString(result, "startDate", "workItem");
   optionalString(result, "dueDate", "workItem");
-  optionalObject(result, "user", decodeUser);
+  optionalObject(result, "user", decodeWorkItemUser);
   optionalObject(result, "board", decodeBoard);
-  optionalArray(result, "assignedUsers", decodeProjectUser, "workItem");
+  optionalArray(result, "assignedUsers", decodeWorkItemProjectUser, "workItem");
   optionalArray(result, "tags", decodeProjectTag, "workItem");
   optionalObject(result, "importanceLevel", decodeProjectImportanceLevel);
   optionalObject(result, "picture", decodeWorkItemAttachment);

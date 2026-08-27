@@ -18,11 +18,20 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
       "projectDescription",
       "projectNameInput",
       "costMetricInput",
+      "costMetricHelp",
       "metricGrid",
       "recipeCard",
       "applyRecipeButton",
+      "milestoneList",
+      "milestoneCountBadge",
       "boardList",
       "boardCountBadge",
+      "peopleList",
+      "peopleCountBadge",
+      "includeAllPeopleButton",
+      "includeNoPeopleButton",
+      "restoreAssignmentsCheckbox",
+      "assignmentPolicyHelp",
       "selectionCount",
       "ticketIdFilter",
       "applyIdFilterButton",
@@ -74,6 +83,8 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
       "confirmProjectTerm",
       "confirmBoardSummary",
       "confirmWorkItemSummary",
+      "confirmPeopleSummary",
+      "confirmAssignmentSummary",
       "confirmProjectName",
       "confirmAcknowledgement",
       "confirmAcknowledgementText",
@@ -89,8 +100,12 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
     sessionId: null,
     fileName: "",
     project: {},
+    costMetric: { id: null, name: null },
     summary: {},
+    milestones: [],
     boards: [],
+    users: [],
+    includeAssignments: false,
     workItems: [],
     stages: [],
     categories: [],
@@ -174,11 +189,25 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
       throw new Error("The archive response did not include a session ID.");
     }
 
+    const rawMilestones = firstDefined(manifest.milestones, root.milestones, []);
     const rawBoards = firstDefined(manifest.boards, root.boards);
+    const rawUsers = firstDefined(manifest.users, root.users, root.projectUsers, []);
     const rawWorkItems = firstDefined(manifest.workItems, root.workItems, manifest.tickets, root.tickets);
-    if (!Array.isArray(rawBoards) || !Array.isArray(rawWorkItems)) {
+    if (
+      !Array.isArray(rawMilestones) ||
+      !Array.isArray(rawBoards) ||
+      !Array.isArray(rawUsers) ||
+      !Array.isArray(rawWorkItems)
+    ) {
       throw new Error("The archive response did not include boards and work items.");
     }
+
+    const milestones = rawMilestones.map((raw, index) => {
+      const id = entityId(raw, ["id", "milestoneId"]);
+      if (id === null) throw new Error(`Milestone ${String(index + 1)} has no valid ID.`);
+      const name = nameFrom(raw.name, `Milestone ${String(id)}`);
+      return { id, name, sourceName: name };
+    });
 
     const boards = rawBoards.map((raw, index) => {
       const id = entityId(raw, ["id", "boardId"]);
@@ -192,6 +221,21 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
         milestoneId: entityId(raw, ["milestoneId"]),
         included: raw.included !== false,
         sourceRow: { ...raw },
+      };
+    });
+
+    const users = rawUsers.map((raw, index) => {
+      const id = entityId(raw, ["id", "userId"]);
+      if (id === null) throw new Error(`Project user ${String(index + 1)} has no valid ID.`);
+      return {
+        id,
+        username: stringValue(raw.username, `user-${String(id)}`),
+        fullName: stringValue(raw.fullName),
+        isActive: raw.isActive !== false,
+        isAdmin: raw.isAdmin === true,
+        // Adding people to a destination project is an external side effect,
+        // so missing values stay off rather than silently selecting everyone.
+        included: raw.included === true,
       };
     });
 
@@ -277,11 +321,23 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
       ...(projectValue && typeof projectValue === "object" ? projectValue : {}),
       name: nameFrom(projectValue?.name, "Project export"),
     };
+    const rawCostMetric = firstDefined(manifest.costMetric, root.costMetric, {});
+    const costMetric = {
+      id: entityId(rawCostMetric, ["id", "costMetricId"]),
+      name:
+        typeof rawCostMetric === "string"
+          ? rawCostMetric
+          : stringValue(firstDefined(rawCostMetric?.name, rawCostMetric?.value)) || null,
+    };
     return {
       sessionId,
       project,
+      costMetric,
       summary: firstDefined(manifest.summary, root.summary, manifest.counts, root.counts, {}),
+      milestones,
       boards,
+      users,
+      includeAssignments: firstDefined(manifest.includeAssignments, root.includeAssignments) === true,
       workItems,
       stages,
       categories,
@@ -434,15 +490,22 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
       `Loaded from ${state.fileName}. Review its structure before generating the plan.`,
     );
     dom.projectNameInput.value = projectName;
+    dom.costMetricInput.value = state.costMetric.name ?? "";
+    dom.costMetricHelp.textContent =
+      state.costMetric.name === null
+        ? `ZIP CostMetricId ${String(state.costMetric.id ?? "missing")} is not recognized; the live source project will be used if it is accessible.`
+        : `${state.costMetric.name} — automatically reused from ZIP CostMetricId ${String(state.costMetric.id)}.`;
     dom.metricGrid.replaceChildren(
       createMetric(sourceCount(["workItems", "tickets", "workItemCount"], state.workItems.length), "Work items"),
       createMetric(sourceCount(["boards", "boardCount"], state.boards.length), "Boards"),
-      createMetric(sourceCount(["milestones", "milestoneCount"], 0), "Milestones"),
-      createMetric(sourceCount(["users", "projectUsers", "userCount"], 0), "Project users"),
+      createMetric(sourceCount(["milestones", "milestoneCount"], state.milestones.length), "Milestones"),
+      createMetric(sourceCount(["users", "projectUsers", "userCount"], state.users.length), "Project users"),
     );
 
     fillBulkStages();
+    renderMilestones();
     renderBoards();
+    renderPeople();
     renderTable();
     const hasNerdHerd = state.boards.some((board) => normalizedName(board.sourceName) === "nerd herd");
     const hasPlanned = state.stages.some((stage) => normalizedName(stage.name) === "planned");
@@ -480,6 +543,84 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
     return state.workItems.filter((item) => item.boardId === boardId).length;
   }
 
+  function renderMilestones() {
+    dom.milestoneList.replaceChildren();
+    for (const milestone of state.milestones) {
+      const row = document.createElement("div");
+      row.className = "structure-editor";
+      const source = document.createElement("span");
+      source.className = "board-source-name";
+      source.textContent = `#${String(milestone.id)} · Source: ${milestone.sourceName}`;
+      const label = document.createElement("label");
+      label.className = "visually-hidden";
+      label.htmlFor = `milestone-name-${String(milestone.id)}`;
+      label.textContent = `New name for milestone ${milestone.sourceName}`;
+      const input = document.createElement("input");
+      input.id = `milestone-name-${String(milestone.id)}`;
+      input.className = "board-name-input";
+      input.type = "text";
+      input.required = true;
+      input.value = milestone.name;
+      input.setAttribute("aria-label", `New name for source milestone ${milestone.sourceName}`);
+      input.addEventListener("input", () => {
+        milestone.name = input.value;
+        input.setAttribute("aria-invalid", String(input.value.trim() === ""));
+      });
+      row.append(source, label, input);
+      dom.milestoneList.append(row);
+    }
+    if (state.milestones.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "structure-empty";
+      empty.textContent = "No milestones in this export.";
+      dom.milestoneList.append(empty);
+    }
+    dom.milestoneCountBadge.textContent = String(state.milestones.length);
+  }
+
+  function renderPeople() {
+    dom.peopleList.replaceChildren();
+    for (const user of state.users) {
+      const row = document.createElement("label");
+      row.className = "person-toggle";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = user.included;
+      checkbox.setAttribute("aria-label", `Add ${user.fullName || user.username} to the destination project`);
+      checkbox.addEventListener("change", () => {
+        user.included = checkbox.checked;
+        renderPeople();
+        renderSelectionSummary();
+      });
+      const identity = document.createElement("span");
+      identity.className = "person-identity";
+      const name = document.createElement("strong");
+      name.textContent = user.fullName || user.username;
+      const detail = document.createElement("small");
+      detail.textContent = `@${user.username}${user.isAdmin ? " · source admin" : ""}${user.isActive ? "" : " · inactive"}`;
+      identity.append(name, detail);
+      row.append(checkbox, identity);
+      dom.peopleList.append(row);
+    }
+    if (state.users.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "structure-empty";
+      empty.textContent = "No project users in this export.";
+      dom.peopleList.append(empty);
+    }
+    const selected = state.users.filter((user) => user.included).length;
+    dom.peopleCountBadge.textContent = `${String(selected)}/${String(state.users.length)}`;
+    if (selected === 0) state.includeAssignments = false;
+    dom.restoreAssignmentsCheckbox.checked = state.includeAssignments;
+    dom.restoreAssignmentsCheckbox.disabled = selected === 0;
+    dom.assignmentPolicyHelp.textContent =
+      selected === 0
+        ? "Select at least one person before assignment restoration can be enabled. Tickets will be unassigned."
+        : state.includeAssignments
+          ? "Assignments will be restored only for the selected people."
+          : "Off: every imported ticket will be unassigned, even though selected people are added to the project.";
+  }
+
   function renderBoards() {
     dom.boardList.replaceChildren();
     for (const board of state.boards) {
@@ -504,14 +645,16 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
       source.className = "board-source-name";
       source.textContent = `#${String(board.id)} · Source: ${board.sourceName}`;
       const nameLabel = document.createElement("label");
-      nameLabel.className = "visually-hidden";
+      nameLabel.className = "structure-field-label";
       nameLabel.htmlFor = `board-name-${String(board.id)}`;
-      nameLabel.textContent = `New name for board ${board.sourceName}`;
+      nameLabel.textContent = "Destination board name";
       const nameInput = document.createElement("input");
       nameInput.id = `board-name-${String(board.id)}`;
       nameInput.className = "board-name-input";
       nameInput.type = "text";
       nameInput.required = true;
+      nameInput.autocomplete = "off";
+      nameInput.spellcheck = false;
       nameInput.value = board.name;
       nameInput.setAttribute("aria-label", `New name for source board ${board.sourceName}`);
       nameInput.addEventListener("input", () => {
@@ -710,12 +853,16 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
   function renderSelectionSummary() {
     const includedItems = state.workItems.filter((item) => item.included);
     const includedBoards = state.boards.filter((board) => board.included);
+    const includedPeople = state.users.filter((user) => user.included);
     dom.selectionCount.textContent = `${String(includedItems.length)} of ${String(state.workItems.length)} included`;
     dom.generateSummary.textContent =
       includedItems.length === 0
         ? "Select at least one work item"
         : `${String(includedItems.length)} work items ready`;
-    dom.generateDetail.textContent = `${String(includedBoards.length)} board${includedBoards.length === 1 ? "" : "s"} included · source IDs retained in the plan`;
+    dom.generateDetail.textContent =
+      `${String(includedBoards.length)} board${includedBoards.length === 1 ? "" : "s"} · ` +
+      `${String(includedPeople.length)} ${includedPeople.length === 1 ? "person" : "people"} selected · ` +
+      `${state.includeAssignments ? "assignments restored" : "tickets unassigned"}`;
     dom.generatePlanButton.disabled = includedItems.length === 0;
   }
 
@@ -853,6 +1000,20 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
     };
   }
 
+  function milestonePayload(milestone) {
+    return {
+      id: milestone.id,
+      name: milestone.name,
+    };
+  }
+
+  function userPayload(user) {
+    return {
+      id: user.id,
+      included: user.included,
+    };
+  }
+
   function projectPayload() {
     return {
       name: dom.projectNameInput.value.trim(),
@@ -904,6 +1065,13 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
       document.getElementById(`board-name-${String(unnamedBoard.id)}`)?.focus();
       return;
     }
+    const unnamedMilestone = state.milestones.find((milestone) => milestone.name.trim() === "");
+    if (unnamedMilestone) {
+      showToast(`Enter a name for milestone #${String(unnamedMilestone.id)}.`, true);
+      document.getElementById(`milestone-name-${String(unnamedMilestone.id)}`)?.focus();
+      return;
+    }
+    const inviteUsers = state.users.some((user) => user.included);
     setGenerateBusy(true);
     try {
       const response = await fetch("/api/plan", {
@@ -912,8 +1080,12 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
         body: JSON.stringify({
           sessionId: state.sessionId,
           project,
+          milestones: state.milestones.map(milestonePayload),
           boards: state.boards.map(boardPayload),
+          users: state.users.map(userPayload),
           workItems: state.workItems.map(workItemPayload),
+          inviteUsers,
+          includeAssignments: state.includeAssignments,
           costMetric: costMetricPayload(),
         }),
       });
@@ -942,6 +1114,7 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
   function showCompletion(result) {
     const includedItems = state.workItems.filter((item) => item.included);
     const includedBoards = state.boards.filter((board) => board.included);
+    const includedPeople = state.users.filter((user) => user.included);
     const uniqueStages = new Set(includedItems.map((item) => item.stageId));
     const projectName = nameFrom(state.project?.name, "The new project");
     state.planResult = result;
@@ -965,6 +1138,7 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
     dom.completionStats.replaceChildren(
       completionStat(includedItems.length, "Work items retained"),
       completionStat(includedBoards.length, "Boards retained"),
+      completionStat(includedPeople.length, "People selected"),
       completionStat(uniqueStages.size, "Stages represented"),
     );
     if (
@@ -1002,6 +1176,11 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
         typeof value.costMetric === "string" && value.costMetric.trim() !== ""
           ? value.costMetric.trim()
           : null,
+      inviteUsers: value.inviteUsers === true,
+      selectedPeople: Number.isSafeInteger(value.selectedPeople)
+        ? value.selectedPeople
+        : state.users.filter((user) => user.included).length,
+      includeAssignments: value.includeAssignments === true,
     };
   }
 
@@ -1024,6 +1203,7 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
     const destinationProjectId = state.execution?.destinationProjectId ?? null;
     const includedBoards = state.boards.filter((board) => board.included);
     const includedItems = state.workItems.filter((item) => item.included);
+    const includedPeople = state.users.filter((user) => user.included);
     dom.executionTarget.replaceChildren();
     const targetName = document.createElement("strong");
     targetName.textContent = projectName;
@@ -1031,6 +1211,8 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
     const costMetric = state.execution?.costMetric ?? null;
     targetDetail.textContent =
       `${String(includedBoards.length)} board${includedBoards.length === 1 ? "" : "s"} · ${String(includedItems.length)} work item${includedItems.length === 1 ? "" : "s"}` +
+      ` · ${String(includedPeople.length)} ${includedPeople.length === 1 ? "person" : "people"}` +
+      ` · ${state.execution?.includeAssignments === true ? "assignments restored" : "tickets unassigned"}` +
       (costMetric === null ? "" : ` · cost metric ${costMetric}`);
     dom.executionTarget.append(targetName, targetDetail);
 
@@ -1047,8 +1229,8 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
       : "Create this project in HacknPlan";
     dom.executionDangerBadge.textContent = resumesExistingProject ? "Modifies data" : "Creates data";
     dom.executionDescription.textContent = resumesExistingProject
-      ? `Execution continues the saved import into confirmed destination project #${String(destinationProjectId)}. Completed work is reused instead of creating another project.`
-      : "Execution creates a new project, boards, and selected work items. If an interrupted run is retried, the importer resumes from its saved state instead of starting over.";
+      ? `Execution continues the saved import into confirmed destination project #${String(destinationProjectId)}. Completed work is reused instead of creating another project.${includedPeople.length > 0 ? " Selected people may be invited." : ""}`
+      : `Execution creates a new project, milestones, boards, and selected work items.${includedPeople.length > 0 ? " Selected people are reused or invited when HacknPlan provides their email." : " No source people will be added."} If an interrupted run is retried, the importer resumes from its saved state instead of starting over.`;
 
     if (state.execution === null) {
       dom.executionAvailability.textContent =
@@ -1104,11 +1286,15 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
     const projectName = state.execution.projectName;
     const boardCount = state.boards.filter((board) => board.included).length;
     const workItemCount = state.workItems.filter((item) => item.included).length;
+    const peopleCount = state.users.filter((user) => user.included).length;
     const resumesExistingProject = state.execution.action === "resume";
     const destinationProjectId = state.execution.destinationProjectId;
     dom.confirmProjectSummary.textContent = projectName;
     dom.confirmBoardSummary.textContent = String(boardCount);
     dom.confirmWorkItemSummary.textContent = String(workItemCount);
+    dom.confirmPeopleSummary.textContent = String(peopleCount);
+    dom.confirmAssignmentSummary.textContent =
+      state.execution.includeAssignments ? "Restore selected people" : "None — tickets unassigned";
     dom.confirmProjectName.value = "";
     dom.confirmAcknowledgement.checked = false;
     dom.executeDialogError.hidden = true;
@@ -1120,8 +1306,8 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
       ? "This resumes writing real data and has no automatic cleanup."
       : "This creates real data and has no automatic cleanup.";
     dom.executeDangerDescription.textContent = resumesExistingProject
-      ? `The importer will continue into confirmed destination project #${String(destinationProjectId)} and reuse completed work from its saved state.`
-      : "The importer never deletes destination data or rolls back a partially completed run. A retry uses the same saved state and may resume an existing destination project.";
+      ? `The importer will continue into confirmed destination project #${String(destinationProjectId)} and reuse completed work from its saved state.${peopleCount > 0 ? " Selected people may receive project invitations." : ""}`
+      : `The importer never deletes destination data or rolls back a partially completed run.${peopleCount > 0 ? " Selected people may receive project invitations." : ""} A retry uses the same saved state and may resume an existing destination project.`;
     dom.confirmProjectTerm.textContent = resumesExistingProject
       ? `Existing project #${String(destinationProjectId)}`
       : "New project";
@@ -1513,6 +1699,28 @@ import { integerIdOrNull as itemId } from "./value-utils.js";
     for (const item of state.workItems) item.included = false;
     renderTable();
     showToast("All tickets are excluded. Your edits are still preserved.");
+  });
+  dom.includeAllPeopleButton.addEventListener("click", () => {
+    for (const user of state.users) user.included = true;
+    renderPeople();
+    renderSelectionSummary();
+    showToast("All source project users are selected for this import.");
+  });
+  dom.includeNoPeopleButton.addEventListener("click", () => {
+    for (const user of state.users) user.included = false;
+    renderPeople();
+    renderSelectionSummary();
+    showToast("No source project users will be added or assigned.");
+  });
+  dom.restoreAssignmentsCheckbox.addEventListener("change", () => {
+    state.includeAssignments = dom.restoreAssignmentsCheckbox.checked;
+    renderPeople();
+    renderSelectionSummary();
+    showToast(
+      state.includeAssignments
+        ? "Ticket assignments will be restored for selected people."
+        : "All imported tickets will be unassigned.",
+    );
   });
   dom.generatePlanButton.addEventListener("click", generatePlan);
   dom.returnToPlanButton.addEventListener("click", () => {

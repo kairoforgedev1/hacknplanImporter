@@ -406,7 +406,22 @@ export class HacknPlanClient {
     boardId: number,
     options: CallOptions = {},
   ): Promise<Board> {
-    return this.getJson(endpoint.board(projectId, boardId), decodeBoard, options);
+    const board = await this.getJson(
+      endpoint.board(projectId, boardId),
+      decodeBoard,
+      options,
+    );
+    if (board.projectId !== projectId) {
+      throw new HacknPlanInvalidResponseError(
+        "board.projectId does not match the requested project.",
+      );
+    }
+    if (board.boardId !== boardId) {
+      throw new HacknPlanInvalidResponseError(
+        "board.boardId does not match the requested board.",
+      );
+    }
+    return board;
   }
 
   async createBoard(
@@ -431,15 +446,14 @@ export class HacknPlanClient {
     values: UpdateBoardValues,
     options: CallOptions = {},
   ): Promise<Board> {
-    return this.jsonRequest({
-      method: "PUT",
-      path: endpoint.board(projectId, boardId),
-      expectedStatuses: [200],
-      body: jsonBody(values),
-      jsonContentType: true,
-      decode: (value) => decodeBoardMutation(value, projectId),
-      ...signalOption(options),
-    });
+    await this.sendJsonVoid(
+      "PUT",
+      endpoint.board(projectId, boardId),
+      values,
+      [200],
+      options,
+    );
+    return this.getBoard(projectId, boardId, options);
   }
 
   async patchBoard(
@@ -448,15 +462,14 @@ export class HacknPlanClient {
     values: PatchBoardValues,
     options: CallOptions = {},
   ): Promise<Board> {
-    return this.jsonRequest({
-      method: "PATCH",
-      path: endpoint.board(projectId, boardId),
-      expectedStatuses: [200],
-      body: jsonBody(values),
-      jsonContentType: true,
-      decode: (value) => decodeBoardMutation(value, projectId),
-      ...signalOption(options),
-    });
+    await this.sendJsonVoid(
+      "PATCH",
+      endpoint.board(projectId, boardId),
+      values,
+      [200],
+      options,
+    );
+    return this.getBoard(projectId, boardId, options);
   }
 
   async setDefaultBoard(
@@ -641,7 +654,7 @@ export class HacknPlanClient {
     return this.jsonRequest({
       method: "POST",
       path: endpoint.workItems(projectId),
-      expectedStatuses: [200],
+      expectedStatuses: [200, 201],
       body: jsonBody(values),
       jsonContentType: true,
       decode: decodeWorkItem,

@@ -138,25 +138,18 @@
                 <small id="projectNameHelp">You will confirm this exact name again before execution.</small>
               </div>
               <div class="field destination-cost-field">
-                <label for="costMetricInput">Cost metric <span class="field-optional">optional</span></label>
+                <label for="costMetricInput">Cost metric <span class="field-optional">from export</span></label>
                 <input
                   id="costMetricInput"
                   name="costMetric"
                   type="text"
-                  autocomplete="off"
-                  list="costMetricOptions"
-                  placeholder="read from the source project"
+                  readonly
+                  aria-readonly="true"
+                  placeholder="not present in export"
                   aria-describedby="costMetricHelp"
                 />
-                <datalist id="costMetricOptions">
-                  <option value="hours"></option>
-                  <option value="points"></option>
-                </datalist>
                 <small id="costMetricHelp">
-                  Creating a project requires this value. Leave it blank to read it from the
-                  source project. Set it when importing a template whose source project is
-                  gone or belongs to another account. The export's numeric CostMetricId is
-                  never translated for you.
+                  Reused automatically from the ZIP export.
                 </small>
               </div>
             </div>
@@ -175,16 +168,55 @@
           </section>
 
           <div class="workspace-grid">
-            <aside class="scope-panel" aria-labelledby="boardScopeHeading">
+            <aside class="scope-panel" aria-labelledby="structureScopeHeading">
               <div class="panel-heading">
                 <div>
                   <p class="eyebrow">Project structure</p>
-                  <h3 id="boardScopeHeading">Boards to include</h3>
+                  <h3 id="structureScopeHeading">Milestones, boards &amp; people</h3>
                 </div>
-                <span class="count-badge" id="boardCountBadge"></span>
               </div>
-              <p class="panel-help">Turn off a board to remove its tickets, or rename it for the new project.</p>
-              <div class="board-list" id="boardList"></div>
+              <p class="panel-help">Rename the destination structure and choose exactly who belongs to this import.</p>
+
+              <section class="scope-section" aria-labelledby="milestoneScopeHeading">
+                <div class="scope-section-heading">
+                  <h4 id="milestoneScopeHeading">Milestone names</h4>
+                  <span class="count-badge" id="milestoneCountBadge"></span>
+                </div>
+                <p class="scope-section-help">Edit each name for the destination project.</p>
+                <div class="board-list" id="milestoneList"></div>
+              </section>
+
+              <section class="scope-section" aria-labelledby="boardScopeHeading">
+                <div class="scope-section-heading">
+                  <h4 id="boardScopeHeading">Board names &amp; inclusion</h4>
+                  <span class="count-badge" id="boardCountBadge"></span>
+                </div>
+                <p class="scope-section-help">Turn off a board to remove its tickets, or rename it.</p>
+                <div class="board-list" id="boardList"></div>
+              </section>
+
+              <section class="scope-section" aria-labelledby="peopleScopeHeading">
+                <div class="scope-section-heading">
+                  <h4 id="peopleScopeHeading">People to add</h4>
+                  <span class="count-badge" id="peopleCountBadge"></span>
+                </div>
+                <p class="scope-section-help">
+                  Nobody is selected by default. Existing members are reused; others are invited only when HacknPlan provides a verified email. Unselected assignments are omitted.
+                </p>
+                <div class="selection-actions people-actions">
+                  <button class="text-button" id="includeAllPeopleButton" type="button">Select all</button>
+                  <span aria-hidden="true">·</span>
+                  <button class="text-button" id="includeNoPeopleButton" type="button">Select none</button>
+                </div>
+                <div class="people-list" id="peopleList"></div>
+                <label class="assignment-option">
+                  <input id="restoreAssignmentsCheckbox" type="checkbox" />
+                  <span>
+                    <strong>Restore ticket assignments</strong>
+                    <small id="assignmentPolicyHelp">Off by default. Leave this off to import every ticket unassigned, even when people are added to the project.</small>
+                  </span>
+                </label>
+              </section>
             </aside>
 
             <section class="ticket-panel" aria-labelledby="ticketsHeading">
@@ -387,6 +419,8 @@
             <div><dt id="confirmProjectTerm">New project</dt><dd id="confirmProjectSummary"></dd></div>
             <div><dt>Boards</dt><dd id="confirmBoardSummary"></dd></div>
             <div><dt>Work items</dt><dd id="confirmWorkItemSummary"></dd></div>
+            <div><dt>People to add</dt><dd id="confirmPeopleSummary"></dd></div>
+            <div><dt>Ticket assignments</dt><dd id="confirmAssignmentSummary"></dd></div>
           </dl>
           <div class="field">
             <label for="confirmProjectName">Type the project name exactly to continue</label>

@@ -259,12 +259,12 @@ export interface CreateProjectInput {
 export interface CreateMilestoneInput {
   name: string;
   generalInfo: string;
-  startingDate?: string;
-  dueDate?: string;
+  startingDate?: string | null;
+  dueDate?: string | null;
 }
 
 export interface CreateBoardInput extends CreateMilestoneInput {
-  milestoneId?: number;
+  milestoneId?: number | null;
   description: string;
 }
 
@@ -302,7 +302,7 @@ export interface ImportClient {
   createProject(input: CreateProjectInput): Promise<ApiProject>;
   createMilestone(projectId: number, input: CreateMilestoneInput): Promise<ApiMilestone>;
   createBoard(projectId: number, input: CreateBoardInput): Promise<ApiBoard>;
-  patchBoard(projectId: number, boardId: number, input: CreateBoardInput): Promise<ApiBoard>;
+  updateBoard(projectId: number, boardId: number, input: CreateBoardInput): Promise<ApiBoard>;
   createWorkItem(projectId: number, input: CreateWorkItemInput): Promise<ApiWorkItem>;
   patchWorkItem(
     projectId: number,

@@ -15,6 +15,7 @@ import {
 import {
   applyEditManifest,
   buildImportPlan,
+  costMetricFromExportId,
   type AppliedEditManifest,
   type BuildImportPlanOptions,
   type ImportPlan,
@@ -228,7 +229,12 @@ async function runArchiveImport(
   plan = applyAdvancedMasterDataPolicy(plan, options.allowMasterDataCreate);
   plan = addPlanMessages(plan, {
     warnings: [
-      ...planWarnings(options, apiKey, live),
+      ...planWarnings(
+        options,
+        apiKey,
+        live,
+        plan.dataset.sourceProject.costMetricId,
+      ),
       ...(appliedEdits === undefined
         ? []
         : [
@@ -267,6 +273,7 @@ async function runArchiveImport(
         live,
         liveFailure,
         resume.safeCreatedProjectResume,
+        plan.dataset.sourceProject.costMetricId,
       ),
       ...resume.errors,
       ...destinationStructureErrors(plan, live),
@@ -318,7 +325,12 @@ async function runArchiveImport(
   }
 
     const adapter = new HacknPlanImportAdapter(client);
-    const importOptions = executionOptions(options, live, progress);
+    const importOptions = executionOptions(
+      options,
+      live,
+      plan.dataset.sourceProject.costMetricId,
+      progress,
+    );
     let result;
     try {
       result = await executeImport(
@@ -694,6 +706,7 @@ function planWarnings(
   options: CliOptions,
   apiKey: string | undefined,
   live: LiveInspection | undefined,
+  sourceCostMetricId: number | undefined,
 ): PlanMessage[] {
   const warnings: PlanMessage[] = (live?.warnings ?? []).map(liveWarning);
   if (apiKey === undefined) {
@@ -745,6 +758,17 @@ function planWarnings(
         "Nonempty-target override is enabled; existing destination data will be retained and never cleaned up",
     });
   }
+  const mappedExportMetric = costMetricFromExportId(sourceCostMetricId);
+  if (
+    options.createProject &&
+    nonblank(options.costMetric) === undefined &&
+    mappedExportMetric !== undefined
+  ) {
+    warnings.push({
+      code: "PROJECT_COST_METRIC_REUSED_FROM_EXPORT",
+      message: `Destination project cost metric ${JSON.stringify(mappedExportMetric)} was mapped from ZIP CostMetricId ${String(sourceCostMetricId)}`,
+    });
+  }
   return warnings;
 }
 
@@ -754,6 +778,7 @@ function planErrors(
   live: LiveInspection | undefined,
   liveFailure: string | undefined,
   safeCreatedProjectResume: boolean,
+  sourceCostMetricId: number | undefined,
 ): PlanMessage[] {
   const errors: PlanMessage[] = [];
   if (liveFailure !== undefined) {
@@ -776,12 +801,13 @@ function planErrors(
     liveFailure === undefined &&
     !safeCreatedProjectResume &&
     nonblank(options.costMetric) === undefined &&
-    nonblank(live?.sourceProject?.costMetric) === undefined
+    nonblank(live?.sourceProject?.costMetric) === undefined &&
+    costMetricFromExportId(sourceCostMetricId) === undefined
   ) {
     errors.push({
       code: "PROJECT_COST_METRIC_UNRESOLVED",
       message:
-        "Project creation requires a live source costMetric or an explicit one (--cost-metric, or the local UI's cost-metric field); numeric CSV CostMetricId will not be guessed",
+        `Project creation requires a recognized ZIP CostMetricId (1 hours, 2 days, or 3 points), a live source costMetric, or an explicit --cost-metric override; received ${String(sourceCostMetricId ?? "no ID")}`,
     });
   }
   return errors;
@@ -946,6 +972,7 @@ function applyAdvancedMasterDataPolicy(
 function executionOptions(
   options: CliOptions,
   live: LiveInspection | undefined,
+  sourceCostMetricId: number | undefined,
   progress: ConsoleProgress,
 ): ImportOptions {
   const target: ImportTarget = options.createProject
@@ -954,7 +981,10 @@ function executionOptions(
         ...(options.projectName === undefined ? {} : { projectName: options.projectName }),
       }
     : { kind: "existing", projectId: requiredTargetId(options) };
-  const costMetric = nonblank(options.costMetric) ?? nonblank(live?.sourceProject?.costMetric);
+  const costMetric =
+    nonblank(options.costMetric) ??
+    costMetricFromExportId(sourceCostMetricId) ??
+    nonblank(live?.sourceProject?.costMetric);
   const projectCreation = {
     ...(costMetric === undefined ? {} : { costMetric }),
     ...(options.hoursPerDay === undefined ? {} : { hoursPerDay: options.hoursPerDay }),

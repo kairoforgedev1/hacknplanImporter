@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { costMetricFromExportId } from "../planning/cost-metric.js";
 import {
   IMPORT_PHASES,
   assertStateCompatible,
@@ -340,10 +341,13 @@ async function resolveProjectCreationConfiguration(
       message: `Source project could not be queried: ${redactError(error)}`,
     });
   }
-  const costMetric = context.options.projectCreation?.costMetric ?? liveSource?.costMetric;
+  const costMetric =
+    context.options.projectCreation?.costMetric ??
+    costMetricFromExportId(context.dataset.sourceProject.costMetricId) ??
+    liveSource?.costMetric;
   if (costMetric === undefined || costMetric.trim() === "") {
     throw new ImportSafetyError(
-      "Creating a project requires an authoritative live-source cost metric or explicit projectCreation.costMetric; the exported numeric CostMetricId is not sent blindly",
+      `Creating a project requires a recognized ZIP CostMetricId (1 hours, 2 days, or 3 points), a live-source cost metric, or explicit projectCreation.costMetric; received ${String(context.dataset.sourceProject.costMetricId ?? "no ID")}`,
     );
   }
   const hoursPerDay = context.options.projectCreation?.hoursPerDay ?? liveSource?.hoursPerDay;
@@ -738,12 +742,25 @@ async function importBoards(context: ExecutionContext): Promise<void> {
   }
 
   for (const source of sourceBoards) {
-    if (context.state.mappings.boards[String(source.id)] !== undefined) continue;
     const request = createBoardInput(context, source);
+    const mappedBoardId = context.state.mappings.boards[String(source.id)];
+    if (mappedBoardId !== undefined) {
+      const mapped = destinationBoards.find((candidate) => candidate.id === mappedBoardId);
+      if (mapped === undefined) {
+        throw new StateConsistencyError(
+          `Mapped destination board ${String(mappedBoardId)} for source board ${String(source.id)} no longer exists`,
+        );
+      }
+      const patched = await context.client.updateBoard(projectId, mapped.id, request);
+      replaceById(destinationBoards, patched);
+      byName.set(normalizeExactName(patched.name), patched);
+      context.reused.boards += 1;
+      continue;
+    }
     if (reusableAutomaticBoard !== undefined) {
       const automaticBoard = reusableAutomaticBoard;
       byName.delete(normalizeExactName(automaticBoard.name));
-      const patched = await context.client.patchBoard(
+      const patched = await context.client.updateBoard(
         projectId,
         automaticBoard.id,
         request,
@@ -820,9 +837,9 @@ function createBoardInput(
 ): CreateBoardInput {
   const milestoneId =
     source.milestoneId === null
-      ? undefined
+      ? null
       : context.state.mappings.milestones[String(source.milestoneId)];
-  if (source.milestoneId !== null && milestoneId === undefined) {
+  if (milestoneId === undefined) {
     throw new StateConsistencyError(
       `Board ${String(source.id)} has no mapped destination milestone`,
     );
@@ -831,9 +848,9 @@ function createBoardInput(
     name: source.name,
     description: source.description,
     generalInfo: source.info,
-    ...(milestoneId === undefined ? {} : { milestoneId }),
-    ...nonempty("startingDate", source.startingDate),
-    ...nonempty("dueDate", source.dueDate),
+    milestoneId,
+    startingDate: source.startingDate ?? null,
+    dueDate: source.dueDate ?? null,
   };
 }
 

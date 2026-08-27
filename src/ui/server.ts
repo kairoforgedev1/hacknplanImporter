@@ -17,11 +17,14 @@ import {
 import {
   buildImportPlan,
   applyEditManifest,
+  costMetricFromExportId,
   createEditManifest,
   type EditManifest,
   type EditManifestBoard,
+  type EditManifestMilestone,
   type EditManifestProject,
-  type EditManifestV2,
+  type EditManifestUser,
+  type EditManifestV4,
   type EditManifestWorkItem,
   type ImportPlan,
 } from "../planning/index.js";
@@ -59,8 +62,10 @@ interface UiPreparedPlan {
   readonly action: UiExecutionAction;
   readonly destinationProjectId?: number;
   /** Canonical data bound to `revision`; execution never trusts the downloadable copy. */
-  readonly manifest: EditManifestV2;
+  readonly manifest: EditManifestV4;
   readonly userMapping: Readonly<Record<string, ManualUserResolution>>;
+  /** Invite selected source users that are not already destination members. */
+  readonly inviteUsers: boolean;
   readonly reportDirectory: string;
   readonly statePath: string;
   readonly readyForExecution: boolean;
@@ -151,7 +156,19 @@ export interface ArchiveSessionResponse {
     readonly info: string;
   };
   readonly counts: LoadedExport["preflight"]["counts"];
+  readonly costMetric: {
+    readonly id: number | null;
+    readonly name: string | null;
+  };
+  readonly milestones: readonly EditManifestMilestone[];
   readonly boards: readonly EditManifestBoard[];
+  readonly users: readonly (EditManifestUser & {
+    readonly username: string;
+    readonly fullName: string;
+    readonly isActive: boolean;
+    readonly isAdmin: boolean;
+  })[];
+  readonly includeAssignments: boolean;
   readonly stages: readonly {
     readonly id: number;
     readonly name: string;
@@ -299,10 +316,9 @@ async function readJson(
 }
 
 /**
- * The create-project API requires a string `costMetric`. The exported numeric
- * `CostMetricId` is deliberately never translated (docs/API_AUDIT.md), so an
- * unreadable source project would otherwise leave the UI with no way at all to
- * create a project. This is that way: explicit, operator-supplied, never guessed.
+ * The create-project API requires a string `costMetric`. UI requests normally
+ * receive the known mapping from the ZIP; this parser retains the CLI/API
+ * override for compatibility and genuinely unknown future IDs.
  */
 function asCostMetric(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
@@ -333,8 +349,12 @@ function asCostMetric(value: unknown): string | undefined {
 function asPlanRequest(value: unknown): {
   readonly sessionId: string;
   readonly project?: unknown;
+  readonly milestones?: unknown;
   readonly boards: unknown;
+  readonly users?: unknown;
   readonly workItems: unknown;
+  readonly inviteUsers: boolean;
+  readonly includeAssignments: boolean;
   readonly costMetric?: string;
 } {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -345,8 +365,12 @@ function asPlanRequest(value: unknown): {
     (key) =>
       key !== "sessionId" &&
       key !== "project" &&
+      key !== "milestones" &&
       key !== "boards" &&
+      key !== "users" &&
       key !== "workItems" &&
+      key !== "inviteUsers" &&
+      key !== "includeAssignments" &&
       key !== "costMetric",
   );
   if (unknownKeys.length > 0) {
@@ -366,12 +390,35 @@ function asPlanRequest(value: unknown): {
       "boards and workItems must both be arrays",
     );
   }
+  if (record["milestones"] !== undefined && !Array.isArray(record["milestones"])) {
+    throw new UiHttpError(400, "INVALID_PLAN_REQUEST", "milestones must be an array");
+  }
+  if (record["users"] !== undefined && !Array.isArray(record["users"])) {
+    throw new UiHttpError(400, "INVALID_PLAN_REQUEST", "users must be an array");
+  }
+  if (record["inviteUsers"] !== undefined && typeof record["inviteUsers"] !== "boolean") {
+    throw new UiHttpError(400, "INVALID_PLAN_REQUEST", "inviteUsers must be a boolean");
+  }
+  if (
+    record["includeAssignments"] !== undefined &&
+    typeof record["includeAssignments"] !== "boolean"
+  ) {
+    throw new UiHttpError(
+      400,
+      "INVALID_PLAN_REQUEST",
+      "includeAssignments must be a boolean",
+    );
+  }
   const costMetric = asCostMetric(record["costMetric"]);
   return {
     sessionId: record["sessionId"],
     ...(record["project"] === undefined ? {} : { project: record["project"] }),
+    ...(record["milestones"] === undefined ? {} : { milestones: record["milestones"] }),
     boards: record["boards"],
+    ...(record["users"] === undefined ? {} : { users: record["users"] }),
     workItems: record["workItems"],
+    inviteUsers: record["inviteUsers"] === true,
+    includeAssignments: record["includeAssignments"] === true,
     ...(costMetric === undefined ? {} : { costMetric }),
   };
 }
@@ -532,6 +579,7 @@ function revisionFor(
   manifest: EditManifest,
   projectName: string,
   userMapping: Readonly<Record<string, unknown>>,
+  inviteUsers: boolean,
   costMetric?: string,
 ): string {
   const createMutationSemantics = {
@@ -542,7 +590,7 @@ function revisionFor(
     appendSourceMetadata: false,
     copyAttachmentsFromSource: false,
     createMissingTags: false,
-    inviteUsers: false,
+    inviteUsers,
     sourceTimezone: null,
   };
   return createHash("sha256")
@@ -988,7 +1036,24 @@ function archiveResponse(session: UiSession): ArchiveSessionResponse {
       info: project.info,
     },
     counts: session.loaded.preflight.counts,
+    costMetric: {
+      id: project.costMetricId,
+      name: costMetricFromExportId(project.costMetricId) ?? null,
+    },
+    milestones: manifest.milestones,
     boards: manifest.boards,
+    // Member selection is intentionally opt-in in the UI. A selected user is
+    // reused when already present and invited only when the live API exposes a
+    // trustworthy email address during execution.
+    users: model.projectUsers.map((user) => ({
+      id: user.userId,
+      included: false,
+      username: user.username,
+      fullName: user.fullName,
+      isActive: user.isActive,
+      isAdmin: user.isAdmin,
+    })),
+    includeAssignments: false,
     stages: model.stages.map((stage) => ({
       id: stage.stageId,
       name: stage.name,
@@ -1225,6 +1290,7 @@ export function createUiServer(options: UiServerOptions = {}): UiServerControlle
       }
       const project = session.loaded.model.projects[0];
       if (project === undefined) throw new TypeError("Validated source project disappeared");
+      const baseManifest = createEditManifest(session.loaded);
       const projectEdit =
         planRequest.project === undefined
           ? {
@@ -1234,11 +1300,20 @@ export function createUiServer(options: UiServerOptions = {}): UiServerControlle
             }
           : (planRequest.project as EditManifestProject);
       const manifest: EditManifest = {
-        schemaVersion: 2,
+        schemaVersion: 4,
         zipHash: session.loaded.zipHash,
         sourceProjectId: project.projectId,
         project: projectEdit,
+        milestones:
+          planRequest.milestones === undefined
+            ? baseManifest.milestones
+            : (planRequest.milestones as readonly EditManifestMilestone[]),
         boards: planRequest.boards as readonly EditManifestBoard[],
+        users:
+          planRequest.users === undefined
+            ? baseManifest.users
+            : (planRequest.users as readonly EditManifestUser[]),
+        includeAssignments: planRequest.includeAssignments,
         workItems: planRequest.workItems as readonly EditManifestWorkItem[],
       };
       const applied = applyEditManifest(session.loaded, manifest);
@@ -1252,16 +1327,27 @@ export function createUiServer(options: UiServerOptions = {}): UiServerControlle
         code: warning.code,
         message: warning.message,
       }));
+      const invitationWarnings = planRequest.inviteUsers
+        ? [
+            {
+              code: "SELECTED_USER_INVITATIONS_ENABLED",
+              message:
+                "Selected people will be reused when already present and otherwise invited only when HacknPlan provides an authoritative email address.",
+            },
+          ]
+        : [];
       const plan: ImportPlan = {
         ...basePlan,
-        warnings: [...editWarnings, ...basePlan.warnings],
+        warnings: [...editWarnings, ...invitationWarnings, ...basePlan.warnings],
       };
       const userMapping = userMappingForPlan(plan.users);
-      const costMetric = planRequest.costMetric;
+      const costMetric =
+        planRequest.costMetric ?? costMetricFromExportId(project.costMetricId);
       const planRevision = revisionFor(
         applied.manifest,
         projectName,
         userMapping,
+        planRequest.inviteUsers,
         costMetric,
       );
       const sessionReportDirectory = join(
@@ -1312,6 +1398,7 @@ export function createUiServer(options: UiServerOptions = {}): UiServerControlle
           : { destinationProjectId: stateSelection.destinationProjectId }),
         manifest: structuredClone(applied.manifest),
         userMapping: structuredClone(userMapping),
+        inviteUsers: planRequest.inviteUsers,
         reportDirectory: sessionReportDirectory,
         statePath: stateSelection.statePath,
         readyForExecution: plan.readyForExecution,
@@ -1341,6 +1428,9 @@ export function createUiServer(options: UiServerOptions = {}): UiServerControlle
           planRevision,
           actionToken: executionToken,
           apiKeyConfigured: configuredApiKey(environment) !== undefined,
+          inviteUsers: planRequest.inviteUsers,
+          selectedPeople: applied.summary.counts.projectUsers.retained,
+          includeAssignments: applied.manifest.includeAssignments,
           costMetric: costMetric ?? null,
           executeUrl: "/api/execute",
         },
@@ -1456,6 +1546,7 @@ export function createUiServer(options: UiServerOptions = {}): UiServerControlle
             prepared.manifest,
             prepared.projectName,
             prepared.userMapping,
+            prepared.inviteUsers,
             prepared.costMetric,
           ) !== job.planRevision
         ) {
@@ -1476,6 +1567,7 @@ export function createUiServer(options: UiServerOptions = {}): UiServerControlle
           job.reportDirectory,
           "--user-mapping",
           executionUserMappingPath,
+          ...(prepared.inviteUsers ? ["--invite-users"] : []),
           ...(prepared.costMetric === undefined
             ? []
             : ["--cost-metric", prepared.costMetric]),

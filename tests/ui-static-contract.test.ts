@@ -28,16 +28,33 @@ describe("local UI static contract", () => {
   });
 
   it("loads the null-safe ID helper as a module and labels execution as project creation", async () => {
-    const [html, javascript] = await Promise.all([
+    const [html, javascript, styles] = await Promise.all([
       readFile(join(publicDirectory, "index.html"), "utf8"),
       readFile(join(publicDirectory, "app.js"), "utf8"),
+      readFile(join(publicDirectory, "styles.css"), "utf8"),
     ]);
     expect(html).toContain('<script src="/app.js" type="module"></script>');
     expect(html).toContain("New project name");
-    // Without this field an export whose source project cannot be read has no
-    // way to supply the costMetric the create API requires.
+    expect(html).toContain("Milestone names");
+    expect(html).toContain("Board names &amp; inclusion");
+    expect(html).toContain("People to add");
+    expect(html).toContain("Nobody is selected by default");
+    expect(html).toContain('id="restoreAssignmentsCheckbox"');
+    expect(html).toContain("import every ticket unassigned");
+    // The ZIP metric is displayed for review, but is not an editable planning
+    // choice in the browser.
     expect(html).toContain('id="costMetricInput"');
+    expect(html).toMatch(/id="costMetricInput"[\s\S]*?readonly/u);
+    expect(html).toContain("Reused automatically from the ZIP export.");
+    expect(javascript).toContain("automatically reused from ZIP CostMetricId");
     expect(javascript).toContain("costMetric: costMetricPayload()");
+    expect(javascript).toContain("milestones: state.milestones.map(milestonePayload)");
+    expect(javascript).toContain("users: state.users.map(userPayload)");
+    expect(javascript).toContain("includeAssignments: state.includeAssignments");
+    expect(javascript).toContain("inviteUsers: value.inviteUsers === true");
+    expect(javascript).toContain('nameLabel.textContent = "Destination board name"');
+    expect(styles).toContain('.board-toggle input[type="checkbox"]');
+    expect(styles).not.toContain(".board-toggle input,\n.ticket-check");
     expect(html).toContain("Create project in HacknPlan");
     expect(html).toContain("This creates real data and has no automatic cleanup.");
     expect(html).toContain('id="executionDangerBadge"');

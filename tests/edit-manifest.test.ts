@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 
+import { validateImportDataset } from "../src/importer/preflight.js";
+import type { ImportDataset } from "../src/importer/types.js";
+import { buildImportPlan } from "../src/planning/build-import-plan.js";
 import {
   applyEditManifest,
   createEditManifest,
   type EditManifestV1,
   type EditManifestV2,
+  type EditManifestV3,
+  type EditManifestV4,
 } from "../src/planning/edit-manifest.js";
 import { exportDate, makeValidExport, makeWorkItem } from "./helpers/export-fixture.js";
 
@@ -99,7 +104,7 @@ function editableSource() {
   };
 }
 
-function editedManifest(): EditManifestV2 {
+function editedManifest(): EditManifestV4 {
   const source = editableSource();
   const manifest = createEditManifest(source);
   return {
@@ -109,6 +114,10 @@ function editedManifest(): EditManifestV2 {
       description: "Edited project description",
       info: "Edited project info",
     },
+    milestones: manifest.milestones.map((milestone) => ({
+      ...milestone,
+      name: "Renamed release",
+    })),
     boards: manifest.boards.map((board) =>
       board.id === 10
         ? { ...board, name: "Renamed primary board" }
@@ -128,11 +137,11 @@ function editedManifest(): EditManifestV2 {
 }
 
 describe("edit manifest", () => {
-  it("emits canonical schema v2 with editable project data and immutable source identity", () => {
+  it("emits canonical schema v4 with editable structure, users, assignments, and immutable source identity", () => {
     const source = editableSource();
     const manifest = createEditManifest(source);
 
-    expect(manifest.schemaVersion).toBe(2);
+    expect(manifest.schemaVersion).toBe(4);
     expect(manifest.sourceProjectId).toBe(source.model.projects[0]?.projectId);
     expect(manifest.project).toEqual({
       name: "Moderator Madness",
@@ -143,6 +152,9 @@ describe("edit manifest", () => {
       { id: 10, name: "Main board" },
       { id: 11, name: "Secondary board" },
     ]);
+    expect(manifest.milestones).toEqual([{ id: 20, name: "Release" }]);
+    expect(manifest.users).toEqual([{ id: 30, included: true }]);
+    expect(manifest.includeAssignments).toBe(true);
   });
 
   it("applies edits by immutable source ID and cascade-filters every work-item relation", () => {
@@ -150,7 +162,7 @@ describe("edit manifest", () => {
     const applied = applyEditManifest(source, editedManifest());
 
     expect(applied.preflight.ok).toBe(true);
-    expect(applied.manifest.schemaVersion).toBe(2);
+    expect(applied.manifest.schemaVersion).toBe(4);
     expect(applied.model.projects[0]).toEqual(
       expect.objectContaining({
         projectId: 240185,
@@ -162,6 +174,7 @@ describe("edit manifest", () => {
     expect(applied.model.boards.map(({ boardId, name }) => ({ boardId, name }))).toEqual([
       { boardId: 10, name: "Renamed primary board" },
     ]);
+    expect(applied.model.milestones[0]?.name).toBe("Renamed release");
     expect(applied.model.workItems).toHaveLength(1);
     expect(applied.model.workItems[0]).toEqual(
       expect.objectContaining({
@@ -178,6 +191,7 @@ describe("edit manifest", () => {
     expect(applied.model.workItemDependencies).toEqual([]);
     expect(applied.summary.counts.workItems).toEqual({ source: 2, retained: 1, removed: 1 });
     expect(applied.summary.editedProject).toBe(true);
+    expect(applied.summary.editedMilestones).toBe(1);
     expect(applied.summary.editedBoards).toBe(2);
     expect(applied.summary.warnings.map((warning) => warning.code)).toEqual(
       expect.arrayContaining([
@@ -188,7 +202,7 @@ describe("edit manifest", () => {
     );
   });
 
-  it("accepts strict legacy schema v1 and canonicalizes it to unchanged project data in v2", () => {
+  it("accepts strict legacy schema v1 and canonicalizes it to unchanged project data in v4", () => {
     const source = editableSource();
     const current = createEditManifest(source);
     const legacy: EditManifestV1 = {
@@ -203,9 +217,12 @@ describe("edit manifest", () => {
 
     expect(applied.manifest).toEqual({
       ...legacy,
-      schemaVersion: 2,
+      schemaVersion: 4,
       zipHash: current.zipHash,
       project: current.project,
+      milestones: current.milestones,
+      users: current.users,
+      includeAssignments: true,
     });
     expect(applied.model.projects).toEqual(source.model.projects);
     expect(applied.summary.editedProject).toBe(false);
@@ -226,7 +243,7 @@ describe("edit manifest", () => {
     ).toThrow(
       expect.objectContaining({
         code: "INVALID_MANIFEST",
-        message: "Edit manifest does not match supported schema versions 1 or 2",
+        message: "Edit manifest does not match supported schema versions 1, 2, 3, or 4",
       }),
     );
     expect(() =>
@@ -235,6 +252,144 @@ describe("edit manifest", () => {
         project: { ...manifest.project, projectId: 999 },
       }),
     ).toThrow(expect.objectContaining({ code: "INVALID_MANIFEST" }));
+  });
+
+  it("accepts schema v2 and defaults milestone and user edits to unchanged/included", () => {
+    const source = editableSource();
+    const current = createEditManifest(source);
+    const legacy: EditManifestV2 = {
+      schemaVersion: 2,
+      zipHash: current.zipHash,
+      sourceProjectId: current.sourceProjectId,
+      project: current.project,
+      boards: current.boards,
+      workItems: current.workItems,
+    };
+
+    const applied = applyEditManifest(source, legacy);
+
+    expect(applied.manifest).toEqual({
+      ...legacy,
+      schemaVersion: 4,
+      milestones: current.milestones,
+      users: current.users,
+      includeAssignments: true,
+    });
+    expect(applied.model.projectUsers).toEqual(source.model.projectUsers);
+  });
+
+  it("accepts schema v3 and preserves its milestone/user edits while restoring assignments", () => {
+    const source = editableSource();
+    const current = createEditManifest(source);
+    const legacy: EditManifestV3 = {
+      schemaVersion: 3,
+      zipHash: current.zipHash,
+      sourceProjectId: current.sourceProjectId,
+      project: { ...current.project, name: "Legacy v3 project" },
+      milestones: current.milestones.map((milestone) => ({
+        ...milestone,
+        name: "Legacy v3 milestone",
+      })),
+      boards: current.boards,
+      users: current.users.map((user) => ({ ...user, included: false })),
+      workItems: current.workItems,
+    };
+
+    const applied = applyEditManifest(source, legacy);
+
+    expect(applied.manifest).toEqual({
+      ...legacy,
+      schemaVersion: 4,
+      includeAssignments: true,
+    });
+    expect(applied.model.projects[0]?.name).toBe("Legacy v3 project");
+    expect(applied.model.milestones[0]?.name).toBe("Legacy v3 milestone");
+    expect(applied.model.projectUsers).toEqual([]);
+  });
+
+  it("retains only selected project users and cascades their assignments and worklogs", () => {
+    const source = editableSource();
+    const originalUser = source.model.projectUsers[0]!;
+    source.model = makeValidExport({
+      ...source.model,
+      projectUsers: [
+        originalUser,
+        { ...originalUser, userId: 31, username: "selected", fullName: "Selected Person" },
+      ],
+      workItemUsers: [
+        ...source.model.workItemUsers,
+        { projectId: 240185, workItemId: 1, userId: 31 },
+      ],
+      workItemWorklogs: [
+        ...source.model.workItemWorklogs,
+        {
+          projectId: 240185,
+          workItemId: 1,
+          worklogId: 203,
+          userId: 31,
+          value: 2,
+          parsedValue: "2h",
+          comment: "Selected log",
+          creationDate: exportDate(),
+        },
+      ],
+    });
+    const manifest = createEditManifest(source);
+    const applied = applyEditManifest(source, {
+      ...manifest,
+      users: manifest.users.map((user) => ({ ...user, included: user.id === 31 })),
+    });
+
+    expect(applied.model.projectUsers.map((user) => user.userId)).toEqual([31]);
+    expect(applied.model.workItems.every((item) => item.creatorUserId === null)).toBe(true);
+    expect(applied.model.workItemUsers.map((row) => row.userId)).toEqual([31]);
+    expect(applied.model.workItemWorklogs.map((row) => row.userId)).toEqual([31]);
+    expect(applied.summary.counts.projectUsers).toEqual({ source: 2, retained: 1, removed: 1 });
+    expect(applied.summary.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "PROJECT_USERS_EXCLUDED", count: 1 }),
+        expect.objectContaining({
+          code: "WORK_ITEM_CREATOR_REFERENCES_CLEARED",
+          count: 2,
+        }),
+      ]),
+    );
+    const plan = buildImportPlan(applied.model, {
+      zipHash: source.zipHash,
+      preflight: applied.preflight,
+      target: { mode: "create", projectName: "Selected people test" },
+    });
+    expect(() =>
+      validateImportDataset(structuredClone(plan.dataset) as ImportDataset),
+    ).not.toThrow();
+  });
+
+  it("can retain selected project users while removing every ticket assignment", () => {
+    const source = editableSource();
+    const manifest = createEditManifest(source);
+    const applied = applyEditManifest(source, {
+      ...manifest,
+      includeAssignments: false,
+    });
+
+    expect(applied.model.projectUsers).toHaveLength(1);
+    expect(applied.model.workItemUsers).toEqual([]);
+    expect(applied.model.workItemWorklogs).toHaveLength(2);
+    expect(applied.summary.counts.assignments).toEqual({ source: 2, retained: 0, removed: 2 });
+    expect(applied.summary.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "WORK_ITEM_ASSIGNMENTS_EXCLUDED", count: 2 }),
+      ]),
+    );
+    const plan = buildImportPlan(applied.model, {
+      zipHash: source.zipHash,
+      preflight: applied.preflight,
+      target: { mode: "create", projectName: "Unassigned tickets test" },
+    });
+    expect(plan.dataset.assignments).toEqual([]);
+    expect(() =>
+      validateImportDataset(structuredClone(plan.dataset) as ImportDataset),
+    ).not.toThrow();
   });
 
   it("rejects ZIP/project mismatches and unknown, duplicate, or missing source IDs", () => {

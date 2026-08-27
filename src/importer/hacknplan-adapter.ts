@@ -130,12 +130,12 @@ export class HacknPlanImportAdapter implements ImportClient {
     return board(await this.client.createBoard(projectId, boardValues(input)));
   }
 
-  async patchBoard(
+  async updateBoard(
     projectId: number,
     boardId: number,
     input: CreateBoardInput,
   ): Promise<ApiBoard> {
-    return board(await this.client.patchBoard(projectId, boardId, boardValues(input)));
+    return board(await this.client.updateBoard(projectId, boardId, boardValues(input)));
   }
 
   async createWorkItem(projectId: number, input: CreateWorkItemInput): Promise<ApiWorkItem> {
@@ -434,8 +434,8 @@ function boardValues(input: CreateBoardInput) {
     name: input.name,
     description: input.description,
     generalInfo: input.generalInfo,
-    ...(input.startingDate === undefined ? {} : { startDate: input.startingDate }),
-    ...(input.dueDate === undefined ? {} : { dueDate: input.dueDate }),
-    ...(input.milestoneId === undefined ? {} : { milestoneId: input.milestoneId }),
+    ...(input.startingDate == null ? {} : { startDate: input.startingDate }),
+    ...(input.dueDate == null ? {} : { dueDate: input.dueDate }),
+    ...(input.milestoneId == null ? {} : { milestoneId: input.milestoneId }),
   };
 }

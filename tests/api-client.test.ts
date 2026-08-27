@@ -333,13 +333,12 @@ describe("HacknPlanClient transport", () => {
     });
   });
 
-  it("restores an omitted projectId only for project-scoped board mutation responses", async () => {
-    const mutationResponse = boardFixture();
-    delete mutationResponse["projectId"];
-    mutationResponse["name"] = "Moderator Madness";
+  it("re-reads a complete board after an incomplete PATCH response", async () => {
     const fetch = vi.fn<FetchLike>(async (_input, init) => {
-      if (init?.method === "PATCH") return jsonResponse(mutationResponse);
-      return jsonResponse([mutationResponse]);
+      if (init?.method === "PATCH") {
+        return jsonResponse({ name: "Moderator Madness" });
+      }
+      return jsonResponse({ ...boardFixture(), name: "Moderator Madness" });
     });
     const { client } = createClient(fetch);
 
@@ -350,21 +349,76 @@ describe("HacknPlanClient transport", () => {
       boardId: 20,
       name: "Moderator Madness",
     });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual([
+      "PATCH",
+      "GET",
+    ]);
+  });
+
+  it("keeps board list responses strict", async () => {
+    const mutationResponse = boardFixture();
+    delete mutationResponse["projectId"];
+    const fetch = vi.fn<FetchLike>(async () => jsonResponse([mutationResponse]));
+    const { client } = createClient(fetch);
 
     await expect(client.listBoards(10)).rejects.toThrow(
       "board.projectId must be an integer",
     );
   });
 
-  it("rejects a board mutation response tied to a different project", async () => {
-    const fetch = vi.fn<FetchLike>(async () =>
-      jsonResponse({ ...boardFixture(), projectId: 11 }),
+  it.each([200, 201])(
+    "accepts HTTP %s when creating a work item with a compact creator",
+    async (status) => {
+      const response = {
+        ...workItemFixture(20),
+        user: { id: 7, username: "user-7", name: "User 7" },
+      };
+      const fetch = vi.fn<FetchLike>(async () => jsonResponse(response, status));
+      const { client } = createClient(fetch);
+
+      await expect(
+        client.createWorkItem(10, {
+          title: "Task",
+          isStory: false,
+          estimatedCost: 0,
+          importanceLevelId: 3,
+        }),
+      ).resolves.toMatchObject({
+        projectId: 10,
+        workItemId: 20,
+        user: { id: 7, username: "user-7", name: "User 7" },
+      });
+    },
+  );
+
+  it("rejects an authoritative board read tied to a different project", async () => {
+    const fetch = vi.fn<FetchLike>(async (_input, init) =>
+      init?.method === "PATCH"
+        ? jsonResponse({ boardId: 20 })
+        : jsonResponse({ ...boardFixture(), projectId: 11 }),
     );
     const { client } = createClient(fetch);
 
     await expect(
       client.patchBoard(10, 20, { name: "Moderator Madness" }),
     ).rejects.toThrow("board.projectId does not match the requested project");
+  });
+
+  it("rejects an authoritative board read tied to a different board", async () => {
+    const fetch = vi.fn<FetchLike>(async (_input, init) =>
+      init?.method === "PUT"
+        ? jsonResponse({ boardId: 20 })
+        : jsonResponse({ ...boardFixture(), boardId: 21 }),
+    );
+    const { client } = createClient(fetch);
+
+    await expect(
+      client.updateBoard(10, 20, {
+        name: "Moderator Madness",
+        milestoneId: 30,
+      }),
+    ).rejects.toThrow("board.boardId does not match the requested board");
   });
 
   it("validates nested work-item representations used by importer mappings", async () => {
@@ -401,7 +455,12 @@ describe("HacknPlanClient transport", () => {
         name: "High",
         creationDate: "2026-01-01T00:00:00Z",
       },
-      assignedUsers: [projectUserFixture(8)],
+      assignedUsers: [
+        {
+          ...projectUserFixture(8),
+          user: { id: 8, username: "user-8", name: "User 8" },
+        },
+      ],
     };
     const fetch = vi.fn<FetchLike>(async () =>
       jsonResponse({ totalCount: 1, offset: 0, limit: 100, items: [nested] }),
@@ -420,6 +479,17 @@ describe("HacknPlanClient transport", () => {
         assignedUsers: [{ user: { id: 8 } }],
       },
     ]);
+  });
+
+  it("keeps full project-user responses strict", async () => {
+    const projectUser = projectUserFixture(8);
+    projectUser["user"] = { id: 8, username: "user-8", name: "User 8" };
+    const fetch = vi.fn<FetchLike>(async () => jsonResponse([projectUser]));
+    const { client } = createClient(fetch);
+
+    await expect(client.listProjectUsers(10)).rejects.toThrow(
+      "user.email must be a string",
+    );
   });
 
   it("accepts negative IDs used by HacknPlan built-in categories", async () => {
